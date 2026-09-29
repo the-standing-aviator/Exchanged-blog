@@ -1,14 +1,17 @@
 package controllers
 
 import (
+	"errors"
+	"exchangeapp/global"
 	"exchangeapp/models"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
-func CreateExchaneRate(ctx *gin.Context) {
+func CreateExchangeRate(ctx *gin.Context) {
 	var exchangeRate models.ExchangeRate
 
 	if err := ctx.ShouldBindJSON(&exchangeRate); err != nil {
@@ -17,5 +20,25 @@ func CreateExchaneRate(ctx *gin.Context) {
 	}
 
 	exchangeRate.Date = time.Now()
+	if err := global.Db.Create(&exchangeRate).Error; err != nil {
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
 
+	ctx.JSON(http.StatusOK, exchangeRate)
+}
+
+func GetExchangeRates(ctx *gin.Context) { //获取汇率
+	var exchangeRates []models.ExchangeRate
+
+	if err := global.Db.Find(&exchangeRates).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			ctx.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
+		} else {
+			ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		}
+		return
+	}
+
+	ctx.JSON(http.StatusOK, exchangeRates)
 }

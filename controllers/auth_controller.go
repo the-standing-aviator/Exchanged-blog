@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"exchangeapp/config"
 	"exchangeapp/global"
 	"exchangeapp/models"
 	"exchangeapp/utils"
@@ -16,23 +17,16 @@ func Register(ctx *gin.Context) {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	hashedPwd, err := utils.HashPassword(user.Password)
 
+	hashedPwd, err := utils.HashPassword(user.Password)
 	if err != nil {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
 	user.Password = hashedPwd
-	token, err := utils.GenerateJWT(user.Username)
 
+	token, err := utils.GenerateJWT(user.Username, config.AppConfig.JWT.Secret, config.AppConfig.JWT.ExpireHours)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
-		return
-	}
-
-	if err := global.Db.AutoMigrate(&user); err != nil {
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
@@ -42,9 +36,7 @@ func Register(ctx *gin.Context) {
 		return
 	}
 
-	ctx.JSON(http.StatusAccepted, gin.H{
-		"token": token,
-	})
+	ctx.JSON(http.StatusCreated, gin.H{"token": token})
 }
 
 func Login(ctx *gin.Context) {
@@ -53,13 +45,13 @@ func Login(ctx *gin.Context) {
 		Password string `json:"password"`
 	}
 
-	if err := ctx.ShouldBind(&input); err != nil {
+	if err := ctx.ShouldBindJSON(&input); err != nil {
 		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
 	var user models.User
-	if err := global.Db.Where("username=?", input.Username).First(&user).Error; err != nil {
+	if err := global.Db.Where("username = ?", input.Username).First(&user).Error; err != nil {
 		ctx.JSON(http.StatusUnauthorized, gin.H{"error": "wrong credentials"})
 		return
 	}
@@ -69,16 +61,10 @@ func Login(ctx *gin.Context) {
 		return
 	}
 
-	token, err := utils.GenerateJWT(user.Username)
-
+	token, err := utils.GenerateJWT(user.Username, config.AppConfig.JWT.Secret, config.AppConfig.JWT.ExpireHours)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{
-			"error": err.Error(),
-		})
+		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}
-	ctx.JSON(http.StatusOK, gin.H{
-		"token": token,
-	})
-
+	ctx.JSON(http.StatusOK, gin.H{"token": token})
 }
