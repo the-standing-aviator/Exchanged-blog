@@ -1,0 +1,35 @@
+package repositories
+
+import (
+	"exchangeapp/models"
+
+	"gorm.io/gorm"
+)
+
+// UserRepository 用户数据访问接口。service 层依赖此接口而非具体实现，便于 mock 测试。
+type UserRepository interface {
+	Create(user *models.User) error
+	FindByUsername(username string) (*models.User, error)
+}
+
+// userRepository 是接口的实现，持有数据库连接。
+type userRepository struct {
+	db *gorm.DB
+}
+
+// NewUserRepository 构造函数：通过依赖注入传入数据库连接。
+func NewUserRepository(db *gorm.DB) UserRepository {
+	return &userRepository{db: db}
+}
+
+func (r *userRepository) Create(user *models.User) error {
+	return r.db.Create(user).Error
+}
+
+func (r *userRepository) FindByUsername(username string) (*models.User, error) {
+	var user models.User
+	if err := r.db.Where("username = ?", username).First(&user).Error; err != nil {
+		return nil, err
+	}
+	return &user, nil
+}
