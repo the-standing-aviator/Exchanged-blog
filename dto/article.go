@@ -20,24 +20,27 @@ type UpdateArticleRequest struct {
 
 // ArticleResponse 文章详情（含全文）。
 type ArticleResponse struct {
-	ID        uint      `json:"id"`
-	Title     string    `json:"title"`
-	Content   string    `json:"content"`
-	Preview   string    `json:"preview"`
-	Likes     int       `json:"likes"`
-	Tags      []string  `json:"tags"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	ID         uint      `json:"id"`
+	Title      string    `json:"title"`
+	Content    string    `json:"content"`
+	Preview    string    `json:"preview"`
+	Likes      int       `json:"likes"`
+	Tags       []string  `json:"tags"`
+	AuthorID   uint      `json:"author_id"`
+	AuthorName string    `json:"author_name"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 // ArticleSummary 文章列表项（不含全文，减少列表接口的数据传输量）。
 type ArticleSummary struct {
-	ID        uint      `json:"id"`
-	Title     string    `json:"title"`
-	Preview   string    `json:"preview"`
-	Likes     int       `json:"likes"`
-	Tags      []string  `json:"tags"`
-	CreatedAt time.Time `json:"created_at"`
+	ID         uint      `json:"id"`
+	Title      string    `json:"title"`
+	Preview    string    `json:"preview"`
+	Likes      int       `json:"likes"`
+	Tags       []string  `json:"tags"`
+	AuthorName string    `json:"author_name"`
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // ArticleListQuery 文章列表查询参数（来自 URL 查询串）。

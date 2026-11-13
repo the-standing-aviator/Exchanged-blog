@@ -2,7 +2,11 @@ package repositories
 
 import "errors"
 
-// ErrDuplicateKey 表示违反唯一约束。
-// 仓库层负责把具体数据库驱动的错误（如 MySQL 1062）翻译成这个领域错误，
-// 使上层 service 无需感知数据库类型。
-var ErrDuplicateKey = errors.New("duplicate key")
+// 仓库层领域错误：把具体数据库/ORM 的错误翻译成语义化错误，
+// 这样 service 层不必 import gorm，换 ORM 时只需改仓库实现。
+var (
+	// ErrDuplicateKey 唯一键冲突（如用户名、标签名重复）。
+	ErrDuplicateKey = errors.New("duplicate key")
+	// ErrNotFound 记录不存在。
+	ErrNotFound = errors.New("record not found")
+)

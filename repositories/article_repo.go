@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"errors"
 	"exchangeapp/dto"
 	"exchangeapp/models"
 
@@ -9,10 +10,12 @@ import (
 
 // ArticleRepository 文章数据访问接口。
 type ArticleRepository interface {
-	Create(article *models.Article) error
+	// CreateWithTags 在同一事务内创建文章并关联标签，保证两者要么都成功、要么都失败。
+	CreateWithTags(article *models.Article, tags []models.Tag) error
 	FindByID(id uint) (*models.Article, error)
 	List(query dto.ArticleListQuery) ([]models.Article, int64, error)
-	Update(article *models.Article) error
+	// UpdateWithTags 在同一事务内更新文章字段并替换标签关联。
+	UpdateWithTags(article *models.Article, tags []models.Tag) error
 	Delete(id uint) error
 }
 
@@ -24,14 +27,28 @@ func NewArticleRepository(db *gorm.DB) ArticleRepository {
 	return &articleRepository{db: db}
 }
 
-func (r *articleRepository) Create(article *models.Article) error {
-	return r.db.Create(article).Error
+func (r *articleRepository) CreateWithTags(article *models.Article, tags []models.Tag) error {
+	// 事务内所有操作必须使用 tx，用 r.db 会另开连接、脱离事务，回滚不到。
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		// Omit 掉关联：GORM 的 Create/Save 默认会级联保存关联对象。
+		// Tags 由下面的 Association 统一写中间表；Author 是只读关联，绝不能被回写。
+		if err := tx.Omit("Tags", "Author").Create(article).Error; err != nil {
+			return err
+		}
+		if len(tags) == 0 {
+			return nil
+		}
+		return tx.Model(article).Association("Tags").Replace(tags)
+	})
 }
 
 // FindByID 查询文章详情，同时预加载标签与作者。
 func (r *articleRepository) FindByID(id uint) (*models.Article, error) {
 	var article models.Article
 	if err := r.db.Preload("Tags").Preload("Author").First(&article, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
 		return nil, err
 	}
 	return &article, nil
@@ -64,9 +81,9 @@ func (r *articleRepository) List(query dto.ArticleListQuery) ([]models.Article, 
 		return nil, 0, err
 	}
 
-	// 再分页查询
+	// 再分页查询；Preload 是批量查询（WHERE id IN ?），整页只多两次 SQL，不会 N+1
 	offset := (query.Page - 1) * query.PageSize
-	if err := db.Preload("Tags").
+	if err := db.Preload("Tags").Preload("Author").
 		Order("articles.created_at DESC").
 		Offset(offset).
 		Limit(query.PageSize).
@@ -77,8 +94,16 @@ func (r *articleRepository) List(query dto.ArticleListQuery) ([]models.Article, 
 	return articles, total, nil
 }
 
-func (r *articleRepository) Update(article *models.Article) error {
-	return r.db.Save(article).Error
+func (r *articleRepository) UpdateWithTags(article *models.Article, tags []models.Tag) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		// 同样必须 Omit 关联：Save 会全字段更新并级联保存 Author，可能误改 users 表。
+		// 改用 Select 只更新可编辑字段，避免零值被 GORM 忽略的问题。
+		if err := tx.Model(article).Select("title", "content", "preview").Updates(article).Error; err != nil {
+			return err
+		}
+		// Replace 语义：用这批标签替换原有全部关联，传空切片即清空。
+		return tx.Model(article).Association("Tags").Replace(tags)
+	})
 }
 
 func (r *articleRepository) Delete(id uint) error {
