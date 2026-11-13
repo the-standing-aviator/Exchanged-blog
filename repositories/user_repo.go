@@ -1,6 +1,7 @@
 package repositories
 
 import (
+	"errors"
 	"exchangeapp/models"
 
 	"gorm.io/gorm"
@@ -23,7 +24,12 @@ func NewUserRepository(db *gorm.DB) UserRepository {
 }
 
 func (r *userRepository) Create(user *models.User) error {
-	return r.db.Create(user).Error
+	err := r.db.Create(user).Error
+	// 把 GORM 的唯一键冲突翻译为仓库层领域错误，避免上层感知具体数据库
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return ErrDuplicateKey
+	}
+	return err
 }
 
 func (r *userRepository) FindByUsername(username string) (*models.User, error) {

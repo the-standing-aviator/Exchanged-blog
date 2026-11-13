@@ -22,7 +22,10 @@ func initDB() {
 		AppConfig.Database.Name,
 	)
 
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
+		// 将各数据库驱动的错误统一翻译为 GORM 领域错误（如唯一键冲突 → ErrDuplicatedKey）
+		TranslateError: true,
+	})
 	if err != nil {
 		log.Fatalf("Failed to initialise database, got error: %v", err)
 	}
