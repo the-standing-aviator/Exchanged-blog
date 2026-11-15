@@ -20,12 +20,15 @@ func SetupRouter() *gin.Engine {
 	userRepo := repositories.NewUserRepository(global.Db)
 	articleRepo := repositories.NewArticleRepository(global.Db)
 	tagRepo := repositories.NewTagRepository(global.Db)
+	likeRepo := repositories.NewLikeRepository(global.Db)
 
 	authService := controllers.NewAuthServiceFromConfig(userRepo)
 	articleService := services.NewArticleService(articleRepo, tagRepo, userRepo)
+	likeService := services.NewLikeService(likeRepo, userRepo, global.RedisDB)
 
 	authController := controllers.NewAuthController(authService)
 	articleController := controllers.NewArticleController(articleService)
+	likeController := controllers.NewLikeController(likeService)
 
 	// ---- 公开路由 ----
 	api := r.Group("/api")
@@ -54,6 +57,11 @@ func SetupRouter() *gin.Engine {
 		authed.POST("/articles", articleController.Create)
 		authed.PUT("/articles/:id", articleController.Update)
 		authed.DELETE("/articles/:id", articleController.Delete)
+
+		// 点赞：RESTful 三件套，均需登录（要知道「我」是否点过赞）
+		authed.POST("/articles/:id/like", likeController.Like)
+		authed.DELETE("/articles/:id/like", likeController.Unlike)
+		authed.GET("/articles/:id/like", likeController.Status)
 
 		authed.POST("/exchangeRates", controllers.CreateExchangeRate)
 	}
