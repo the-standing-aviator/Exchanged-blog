@@ -574,6 +574,324 @@ n, err := client.Incr(ctx, key).Result()
 - 使用任何库前先查它的哨兵错误约定（`redis.Nil`、`gorm.ErrRecordNotFound`、`sql.ErrNoRows`），这些「表示正常状态的 error」必须特殊处理。
 - 依赖版本要看 `go.mod`，不要凭记忆写 API。`+incompatible` 标记意味着该模块未遵循语义化导入版本（v2+ 需要在路径里带 `/v2`）。
 
+---
+
+## 18. 评论跨文章挂载漏洞（只校验父评论存在是不够的）
+
+**现象（设计阶段自查发现）**
+创建回复时如果只校验「父评论存在」，客户端可以伪造 `parent_id` 把回复挂到**另一篇文章**的评论下面：
+
+```
+文章 A 有评论 #1
+文章 B 有评论 #2
+
+POST /api/articles/A/comments  {"content":"...", "parent_id": 2}
+→ 创建出一条 article_id=A, parent_id=2 的评论
+```
+
+**根因**
+`parent_id` 完全由客户端提供，是不可信输入。只校验「这个 ID 在 comments 表里存在」，没有校验「它属于当前文章」。
+
+**后果**
+- 这条回复在文章 A 的列表中**永久不可见**（A 的顶级评论里没有 #2，按 `parent_id` 分组时挂不上去）
+- 若有人按 `parent_id` 直接查询，会看到跨文章的脏数据
+- 数据完整性被破坏，且没有任何报错提示
+
+**解决**
+三道校验缺一不可：
+
+```go
+parent, err := s.commentRepo.FindByID(*req.ParentID)
+
+// 1. 父评论未被删除
+if parent.DeletedAt.Valid { return nil, ErrCommentNotFound }
+
+// 2. 父评论必须属于同一篇文章 ← 关键
+if parent.ArticleID != articleID { return nil, ErrParentMismatch }
+
+// 3. 父评论自身必须是顶级评论（禁止三级嵌套）
+if parent.ParentID != nil { return nil, ErrNestedTooDeep }
+```
+
+**教训**
+- **任何来自客户端的 ID 都要校验归属**。这和 IDOR（见 #12）是同一类问题的不同表现：IDOR 是「操作别人的资源」，这里是「引用别人的资源」。
+- 校验顺序有讲究：先校验存在 → 再校验归属 → 最后校验业务规则。顺序错了会泄露信息（比如对不存在的 ID 返回「不属于该文章」）。
+- 写这类嵌套资源时，问自己：**「这个外键指向的记录，一定属于当前上下文吗？」**
+
+---
+
+## 19. 两级评论结构：为什么限制深度
+
+**背景**
+评论支持回复，理论上可以无限嵌套（回复的回复的回复……）。
+
+**三种方案对比**
+
+| 方案 | 表设计 | 查询方式 | 展示 |
+|------|--------|---------|------|
+| **两级（楼中楼）** | `parent_id` 只能指向顶级评论 | 2 次查询（顶级 + `parent_id IN ?`） | 缩进 1 层 |
+| 无限嵌套（树形） | `parent_id` 可指向任意评论 | 递归 CTE 或闭包表 | 缩进爆炸 |
+| 平铺 | 无 `parent_id` | 1 次查询 | 无对话关系 |
+
+**选两级的理由**
+
+1. **查询复杂度**：两级只需两次查询，且都是简单 `WHERE`。无限嵌套要么用 MySQL 8 的递归 CTE（可读性差、性能不确定），要么用闭包表（`comment_closure(ancestor, descendant, depth)`，写入成本高）。
+2. **展示限制**：移动端屏幕宽度不足以展示深层缩进。微博、知乎、B 站全部采用两级，不是技术做不到，是产品不需要。
+3. **对话质量**：深层的「回复的回复」在真实讨论中很少见，用户更倾向于在楼内平铺对话。
+
+**技术实现要点**
+
+```go
+// 拒绝三级：父评论自身必须是顶级评论
+if parent.ParentID != nil {
+    return nil, ErrNestedTooDeep
+}
+```
+
+**注意**：拒绝而非「自动挂到祖父评论上」。静默修改用户意图是更糟的设计——用户以为回复了 A，实际挂到了 A 的父级下面。
+
+**列表查询固定 3 次 SQL**
+
+```go
+1. COUNT 顶级评论总数（不含已删除）
+2. 查一页顶级评论（含已删除，作为占位）
+3. WHERE parent_id IN (?,?,...) 批量查这一页的所有回复
+```
+
+无论 10 条还是 10000 条评论，查询次数恒定。对比 N+1 写法（每条顶级评论查一次回复）是 12 次。
+
+**分组用 map 而非双重循环**
+
+```go
+// ✅ O(n)：一次遍历建 map
+grouped := map[uint][]CommentResponse{}
+for _, r := range replies {
+    grouped[*r.ParentID] = append(grouped[*r.ParentID], ...)
+}
+```
+
+**教训**
+- **产品形态决定技术方案**。技术上能做无限嵌套，不代表应该做——查询复杂度、展示限制、用户实际行为都是决策依据。
+- 树形数据的查询优先考虑「批量查 + 内存组装」，而不是递归查库。数据库不擅长递归，应用层擅长。
+- 面试如果被问「怎么设计评论系统」，先问「支持几层嵌套」，这决定了整个表设计。
+
+---
+
+## 20. 软删除的「占位」问题：列表与计数的作用域必须不同
+
+**现象**
+评论删除后，列表接口要显示「该评论已删除」的占位（维持对话完整），但「共 N 条评论」的数字不应该把已删除的算进去。
+
+**根因**
+GORM 的软删除（`gorm.Model` 的 `deleted_at`）默认会在所有查询中自动加 `WHERE deleted_at IS NULL`。这在一个场景下是对的（计数），在另一个场景下是错的（列表要占位）。
+
+**解决**
+两个查询刻意用不同作用域：
+
+```go
+// 计数：默认作用域，已删除不计入 total
+r.db.Model(&models.Comment{}).
+    Where("article_id = ? AND parent_id IS NULL", articleID).
+    Count(&total)
+
+// 列表：Unscoped，已删除的作为占位返回
+r.db.Unscoped().
+    Where("article_id = ? AND parent_id IS NULL", articleID).
+    Find(&comments)
+```
+
+**实测结果**（删除顶级评论后）：
+
+```json
+{"list":[{"id":1,"content":"","deleted":true,"replies":[{...回复仍在...}]}],
+ "total":0}
+```
+
+`total: 0` 但列表有 1 条——**这是设计意图，不是 bug**。我在 repository 里写了注释说明，避免后人误以为不一致而「修正」掉。
+
+**另一个 Unscoped 的用途：删除幂等**
+
+```go
+// FindByID 用 Unscoped：能查到已删除的评论
+if comment.DeletedAt.Valid {
+    return nil   // 已删除 → 幂等成功
+}
+```
+
+如果用默认作用域，已删除的评论查不到 → 返回 404 → 破坏幂等。
+
+**教训**
+- 软删除不是「加上 `deleted_at` 字段」就完事，要逐个查询审视：**这个场景需要看到已删除的数据吗？**
+- 列表和计数的作用域不同是常见需求，但必须写注释说明，否则会被后人当 bug「修复」。
+- `Unscoped()` 的调用点要集中且有明确理由。散落各处的 `Unscoped()` 是危险信号。
+
+---
+
+## 21. `*uint` 与 `uint`：零值语义的取舍
+
+**现象**
+`Comment.ParentID` 用 `*uint` 而不是 `uint`。
+
+**根因分析**
+顶级评论「没有父评论」，需要一个值来表示。两种选择：
+
+```go
+ParentID uint    // 用 0 表示「没有父评论」
+ParentID *uint   // 用 nil 表示「没有父评论」
+```
+
+用 `uint` 的问题：
+- `0` 是一个**合法但不存在**的 ID（MySQL 自增从 1 开始），语义模糊
+- 查询要写 `parent_id = 0`，而 SQL 里「没有值」的标准表达是 `NULL`
+- 无法区分「用户传了 `parent_id: 0`」（非法输入）和「用户没传 `parent_id`」（顶级评论）
+
+用 `*uint` 的好处：
+- `nil` 明确表示「没有」，与 SQL 的 `NULL` 语义一致
+- JSON 反序列化时，没传字段 → `nil`，传了 `0` → `&0`，两者可区分
+- 查询 `parent_id IS NULL` 是标准写法，也能正确用上索引
+
+**代价**
+- 取值要判空：`if r.ParentID != nil { grouped[*r.ParentID] = ... }`
+- GORM 的 `Preload` 和关联查询需要额外注意
+
+**JSON 序列化的效果**
+
+```json
+// 顶级评论
+{"id":1, "parent_id": null}
+
+// 回复
+{"id":2, "parent_id": 1}
+```
+
+用 `uint` 的话顶级评论会输出 `"parent_id": 0`，前端要额外判断 0 是特殊值。
+
+**教训**
+- **能用类型系统表达的约束，就不要用哨兵值**。`nil` 表示「没有」是类型层面的保证，`0` 表示「没有」只是团队约定。
+- Go 的零值设计让「未传」和「传了零值」无法区分，指针是标准解法（代价是判空）。
+- 这个取舍和分页参数 `omitempty` 的坑（见 #9）是同一个根源：**Go 无法区分「不存在」和「零值」**。
+
+---
+
+## 22. 索引的最左前缀原则：一个联合索引不够用
+
+**现象（代码审查时自查发现）**
+最初只给评论表建了联合索引 `(article_id, parent_id)`，以为能同时服务两种查询。实际上查回复时用不上。
+
+**根因**
+联合索引 `(a, b)` 的 B+ 树按 `a` 排序，`a` 相同时按 `b` 排序。因此：
+
+| 查询条件 | 能否用 `(a,b)` 索引 | 原因 |
+|---------|-------------------|------|
+| `WHERE a = ?` | ✅ | 匹配最左列 |
+| `WHERE a = ? AND b = ?` | ✅ | 匹配两列 |
+| `WHERE b = ?` | ❌ | **跳过最左列**，B+ 树无序 |
+
+评论的两种查询：
+
+```sql
+-- 查顶级评论：能用联合索引
+WHERE article_id = ? AND parent_id IS NULL
+
+-- 查回复：跳过 article_id，用不上！
+WHERE parent_id IN (?, ?, ?)
+```
+
+**解决**
+`ParentID` 除联合索引外，再单独建一个索引：
+
+```go
+ParentID *uint `gorm:"index:idx_article_parent,priority:2;index"`
+```
+
+GORM 支持同一个字段挂多个索引定义，用 `;` 分隔。
+
+**教训**
+- **建联合索引前先列出所有查询，确认每个查询都能匹配最左前缀**。
+- 联合索引的列顺序不是随便排的：把「所有查询都会用到的列」放最左，把「区分度高的列」放前面。
+- 索引不是越多越好（写入要维护索引、占空间），但该有的不能少。这里两个索引分别服务两种查询，都是必要的。
+- 面试问「为什么索引没生效」，第一反应应该是检查最左前缀。
+
+---
+
+## 23. Go 的 JSON 对非法 UTF-8 静默替换（测试数据损坏的真相）
+
+**现象**
+用 `curl -d '{"content":"中文"}'` 提交评论，数据库里存的是 `EFBFBD`（U+FFFD 替换字符）。
+
+**根因**
+Git Bash 在中文 Windows 下按 GBK 处理命令行字符串 → curl 发出 GBK 字节 → 服务端按 UTF-8 解析失败 → **Go 的 `encoding/json` 把非法字节静默替换为 U+FFFD，不返回错误** → 存入数据库的就是替换字符。
+
+**关键点**：接口返回 200，没有任何报错，问题被完全掩盖。
+
+**解决**
+测试时把请求体写入 UTF-8 文件：
+
+```bash
+curl -X POST http://localhost:3000/api/articles/2/comments \
+  -H "Content-Type: application/json; charset=utf-8" \
+  --data-binary @body.json
+```
+
+**排查方法**
+```sql
+SELECT HEX(content), CHAR_LENGTH(content), LENGTH(content) FROM comments;
+```
+
+- `EFBFBD` 出现 → 数据已经是替换字符，损坏发生在入库前
+- `CHAR_LENGTH` 是字符数，`LENGTH` 是字节数，UTF-8 中文应为 3 倍关系
+
+**生产环境的隐患**
+Go 的 `encoding/json` 对非法 UTF-8 是**宽容**的（替换而非报错）。这意味着客户端传脏数据时服务端**不会收到任何错误**，脏数据静默入库。
+
+如果需要严格校验：
+```go
+if !utf8.ValidString(req.Content) {
+    return nil, ErrInvalidEncoding
+}
+```
+
+**教训**
+- **区分「测试环境问题」和「代码问题」**。遇到乱码先查数据真实字节，再判断责任方。
+- 库的「宽容」行为是双刃剑：开发时方便，生产时掩盖问题。关键路径上应显式校验。
+- Windows 下的编码问题很常见，跨平台项目应统一用 UTF-8 文件或 API 工具（Postman/Insomnia）测试。
+
+**现象（易踩坑）**
+缓存未命中时，`client.Get(key).Result()` 返回一个 error。新手容易把它当故障处理，导致缓存未命中直接返回 500。
+
+**根因**
+`redis.Nil` 是 go-redis 定义的**哨兵错误**，专门表示「key 不存在」。它是**正常业务状态**，不是故障：
+
+```go
+val, err := s.rdb.Get(key).Int64()
+switch {
+case err == nil:                  // 命中
+case errors.Is(err, redis.Nil):   // 未命中（正常！）
+default:                          // 真正的故障（连接失败、超时）
+}
+```
+
+三种情况必须分开处理，因为应对方式完全不同：
+- 命中 → 直接返回
+- 未命中 → 回源数据库 + 回填缓存
+- 故障 → **降级**直接读数据库，不因为缓存不可用而让功能不可用
+
+**版本差异注意**
+本项目用 `github.com/go-redis/redis` **v6**（`+incompatible`），方法签名不带 context：
+
+```go
+// v6
+n, err := client.Incr(key).Result()
+
+// v9（当前主流）
+n, err := client.Incr(ctx, key).Result()
+```
+
+**教训**
+- 缓存未命中是**预期路径**，不是异常路径。代码结构上应该和「命中」平级，而不是放在 `if err != nil { return 500 }` 里。
+- 使用任何库前先查它的哨兵错误约定（`redis.Nil`、`gorm.ErrRecordNotFound`、`sql.ErrNoRows`），这些「表示正常状态的 error」必须特殊处理。
+- 依赖版本要看 `go.mod`，不要凭记忆写 API。`+incompatible` 标记意味着该模块未遵循语义化导入版本（v2+ 需要在路径里带 `/v2`）。
+
 **现象**
 用 `curl -d '{"title":"Go 并发入门", ...}'` 创建文章，接口返回和数据库里都是乱码：
 

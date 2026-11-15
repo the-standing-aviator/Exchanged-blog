@@ -160,9 +160,9 @@ User 1 ──< Like            （点赞关系，阶段 2）
 | POST | /api/articles/:id/like | 是 | 点赞（幂等） | 2 ✅ |
 | DELETE | /api/articles/:id/like | 是 | 取消点赞（幂等） | 2 ✅ |
 | GET | /api/articles/:id/like | 是 | 查询点赞状态 | 2 ✅ |
-| GET | /api/articles/:id/comments | 否 | 评论列表 | 2 |
-| POST | /api/articles/:id/comments | 是 | 发表评论 | 2 |
-| DELETE | /api/comments/:id | 是 | 删除评论（仅作者） | 2 |
+| GET | /api/articles/:id/comments | 否 | 评论列表 | 2 ✅ |
+| POST | /api/articles/:id/comments | 是 | 发表评论/回复 | 2 ✅ |
+| DELETE | /api/comments/:id | 是 | 删除评论（仅作者） | 2 ✅ |
 | POST | /api/users/:id/follow | 是 | 关注/取关 | 2 |
 | GET | /api/users/:id/following | 否 | 关注列表 | 2 |
 | GET | /api/users/:id/followers | 否 | 粉丝列表 | 2 |
@@ -337,6 +337,115 @@ GET    /api/articles/:id/like   查询当前用户是否已赞
 >
 > **联合唯一索引是防重复的唯一可靠手段**：应用层「先查再插」在并发下必然失效（两个请求同时查到「没点过」，然后都插入）。只有数据库的唯一索引能在原子层面裁决。实测 20 个并发请求点赞同一文章，`likes` 表只有 1 行。
 
+### 5.6 评论接口（阶段 2）
+
+**两级楼中楼结构**
+
+```
+comments 表
+  id=1  parent_id=NULL  →  顶级评论（楼）
+  id=2  parent_id=1     →  回复
+  id=3  parent_id=2     →  ❌ 拒绝（400），只允许两级
+```
+
+**接口**
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|------|------|------|------|
+| GET | /api/articles/:id/comments | 否 | 评论列表（游客可浏览讨论） |
+| POST | /api/articles/:id/comments | 是 | 发表评论（带 `parent_id` 即为回复） |
+| DELETE | /api/comments/:id | 是 | 删除评论（仅作者） |
+
+**创建请求**
+
+```json
+// 顶级评论
+{"content": "这是顶级评论"}
+
+// 回复
+{"content": "这是回复", "parent_id": 1}
+```
+
+**列表响应**
+
+```json
+{
+  "code": 0, "message": "success",
+  "data": {
+    "list": [
+      {
+        "id": 1,
+        "content": "这是顶级评论",
+        "deleted": false,
+        "author_id": 1,
+        "author_name": "alice",
+        "parent_id": null,
+        "created_at": "2026-11-15T22:45:57.778+08:00",
+        "replies": [
+          {
+            "id": 2, "content": "这是回复", "deleted": false,
+            "author_id": 2, "author_name": "bob",
+            "parent_id": 1, "created_at": "2026-11-15T22:45:57.858+08:00"
+          }
+        ]
+      }
+    ],
+    "total": 1, "page": 1, "page_size": 10
+  }
+}
+```
+
+**删除后的占位**
+
+```json
+{
+  "list": [{
+    "id": 1, "content": "", "deleted": true,
+    "author_name": "alice",
+    "replies": [{"id": 2, "content": "这是回复", "deleted": false}]
+  }],
+  "total": 0
+}
+```
+
+> **注意 `total: 0` 但列表有 1 条**——这是设计意图：`total` 只统计未删除的顶级评论，但列表要返回已删除的占位以维持对话完整（否则回复会变成孤儿）。
+
+**comments 表结构**
+
+| 字段 | 类型 | 约束 | 说明 |
+|------|------|------|------|
+| id | bigint unsigned | PK, auto | 主键 |
+| article_id | bigint unsigned | 联合索引 `idx_article_parent` priority:1 | 所属文章 |
+| user_id | bigint unsigned | index | 评论者 |
+| content | varchar(500) | not null | 内容 |
+| parent_id | bigint unsigned | 联合索引 priority:2 + **单独 index**，可 NULL | NULL=顶级评论 |
+| created_at / updated_at / deleted_at | datetime(3) | | 软删除 |
+
+> **`parent_id` 为什么单独建索引**：查回复是 `WHERE parent_id IN (?)`，跳过了联合索引左列 `article_id`，违反最左前缀原则用不上 `idx_article_parent`。
+>
+> **`parent_id` 为什么用 `*uint`**：`nil` 表示「无父级」，与 SQL 的 `NULL` 语义一致；用 `0` 会与「父评论 ID 为 0」混淆，且无法区分「没传」和「传了 0」。
+
+**查询固定 3 次 SQL**
+
+```
+1. COUNT 顶级评论总数（默认作用域，不含已删除）
+2. 查一页顶级评论（Unscoped，含已删除占位）
+3. WHERE parent_id IN (?,?,...) 批量查这一页所有回复（Unscoped）
+```
+
+无论多少评论，查询次数恒定。回复用 map 按 `parent_id` 分组，避免 O(n²) 双重循环。
+
+**回复时的四道校验**
+
+| # | 校验 | 失败返回 |
+|---|------|---------|
+| 1 | 文章必须存在 | 404 文章不存在 |
+| 2 | 父评论必须存在且未删除 | 404 评论不存在 |
+| 3 | 父评论必须属于同一篇文章 | 400 父评论不属于该文章 |
+| 4 | 父评论自身必须是顶级评论 | 400 最多支持两级回复 |
+
+> 第 3 条防的是客户端伪造 `parent_id` 跨文章挂载——否则回复会挂到另一篇文章的评论下，在本文章列表中永久不可见。
+
 ## 6. 错误码规范
 
 | code | HTTP | 含义 |
@@ -383,10 +492,10 @@ GET    /api/articles/:id/like   查询当前用户是否已赞
 |----|------|------|
 | model | `models/user.go`、`article.go`、`tag.go`、`exchange_rate.go` | 只有 gorm 标签，显式声明类型 |
 | dto | `dto/response.go`、`code.go`、`auth.go`、`article.go` | API 形状 + binding 校验 + 错误码常量 |
-| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
+| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`comment_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
+| service | `services/auth_service.go`、`article_service.go`、`like_service.go`、`comment_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
 | service | `services/auth_service.go`、`article_service.go`、`like_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
-| service | `services/auth_service.go`、`article_service.go`、`like_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
-| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
+| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`comment_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
 | middleware | `middleware/auth_middlewares.go` | JWT 校验，写 `username` 到 context |
 | router | `router/router.go` | **唯一依赖装配点**：repo → service → controller |
 
@@ -398,7 +507,7 @@ GET    /api/articles/:id/like   查询当前用户是否已赞
 
 | Group | 中间件 | 路由 |
 |-------|--------|------|
-| `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /exchangeRates` |
-| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /exchangeRates` |
+| `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /articles/:id/comments`、`GET /exchangeRates` |
+| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /articles/:id/comments`、`DELETE /comments/:id`、`POST /exchangeRates` |
 
 验证方法：启动日志里公开路由显示 `(3 handlers)`，鉴权路由显示 `(4 handlers)`——多出的那个就是 `AuthMiddleware`。
