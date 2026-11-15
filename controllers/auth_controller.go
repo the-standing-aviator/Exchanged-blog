@@ -2,69 +2,69 @@ package controllers
 
 import (
 	"exchangeapp/config"
-	"exchangeapp/global"
-	"exchangeapp/models"
-	"exchangeapp/utils"
+	"exchangeapp/dto"
+	"exchangeapp/repositories"
+	"exchangeapp/services"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 )
 
-func Register(ctx *gin.Context) {
-	var user models.User
-
-	if err := ctx.ShouldBindJSON(&user); err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	hashedPwd, err := utils.HashPassword(user.Password)
-	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-	user.Password = hashedPwd
-
-	token, err := utils.GenerateJWT(user.Username, config.AppConfig.JWT.Secret, config.AppConfig.JWT.ExpireHours)
-	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	if err := global.Db.Create(&user).Error; err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	ctx.JSON(http.StatusCreated, gin.H{"token": token})
+// AuthController 持有认证业务依赖，不再直接操作数据库。
+// 依赖的是 services.AuthService 接口，便于单测时替换成 mock。
+type AuthController struct {
+	authService services.AuthService
 }
 
-func Login(ctx *gin.Context) {
-	var input struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
+func NewAuthController(authService services.AuthService) *AuthController {
+	return &AuthController{authService: authService}
+}
 
-	if err := ctx.ShouldBindJSON(&input); err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+// NewAuthServiceFromConfig 组装认证服务所需的依赖（仓库 + JWT 配置）。
+func NewAuthServiceFromConfig(userRepo repositories.UserRepository) services.AuthService {
+	return services.NewAuthService(
+		userRepo,
+		config.AppConfig.JWT.Secret,
+		config.AppConfig.JWT.ExpireHours,
+	)
+}
+
+// Register POST /api/auth/register
+func (c *AuthController) Register(ctx *gin.Context) {
+	var req dto.RegisterRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		respondBindError(ctx, err)
 		return
 	}
 
-	var user models.User
-	if err := global.Db.Where("username = ?", input.Username).First(&user).Error; err != nil {
-		ctx.JSON(http.StatusUnauthorized, gin.H{"error": "wrong credentials"})
-		return
-	}
-
-	if !utils.CheckPassword(input.Password, user.Password) {
-		ctx.JSON(http.StatusUnauthorized, gin.H{"error": "wrong credentials"})
-		return
-	}
-
-	token, err := utils.GenerateJWT(user.Username, config.AppConfig.JWT.Secret, config.AppConfig.JWT.ExpireHours)
+	resp, err := c.authService.Register(req)
 	if err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		respondError(ctx, err)
 		return
 	}
-	ctx.JSON(http.StatusOK, gin.H{"token": token})
+
+	ctx.JSON(http.StatusCreated, dto.OK(resp))
+}
+
+// Login POST /api/auth/login
+func (c *AuthController) Login(ctx *gin.Context) {
+	var req dto.LoginRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		respondBindError(ctx, err)
+		return
+	}
+
+	resp, err := c.authService.Login(req)
+	if err != nil {
+		respondError(ctx, err)
+		return
+	}
+
+	ctx.JSON(http.StatusOK, dto.OK(resp))
+}
+
+// Me GET /api/auth/me —— 返回当前 token 对应的用户名，供前端校验登录态是否有效。
+func (c *AuthController) Me(ctx *gin.Context) {
+	username := ctx.GetString("username")
+	ctx.JSON(http.StatusOK, dto.OK(gin.H{"username": username}))
 }
