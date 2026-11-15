@@ -157,7 +157,9 @@ User 1 ──< Like            （点赞关系，阶段 2）
 | GET | /api/articles/:id | 否 | 文章详情 | 1 |
 | PUT | /api/articles/:id | 是 | 更新文章（仅作者） | 1 |
 | DELETE | /api/articles/:id | 是 | 删除文章（仅作者） | 1 |
-| POST | /api/articles/:id/like | 是 | 点赞/取消点赞 | 2 |
+| POST | /api/articles/:id/like | 是 | 点赞（幂等） | 2 ✅ |
+| DELETE | /api/articles/:id/like | 是 | 取消点赞（幂等） | 2 ✅ |
+| GET | /api/articles/:id/like | 是 | 查询点赞状态 | 2 ✅ |
 | GET | /api/articles/:id/comments | 否 | 评论列表 | 2 |
 | POST | /api/articles/:id/comments | 是 | 发表评论 | 2 |
 | DELETE | /api/comments/:id | 是 | 删除评论（仅作者） | 2 |
@@ -284,6 +286,57 @@ Content-Type: application/json
 | 缺必填字段 | 400 | 40000 | Key: '...' Error:Field validation ... |
 | 未预期错误 | 500 | 50000 | 服务器内部错误（详情只进日志） |
 
+### 5.5 点赞接口（阶段 2）
+
+**设计为 RESTful 三件套而非 toggle**
+
+```
+POST   /api/articles/:id/like   点赞（幂等：重复调用结果仍是「已点赞」）
+DELETE /api/articles/:id/like   取消（幂等：重复调用结果仍是「未点赞」）
+GET    /api/articles/:id/like   查询当前用户是否已赞
+```
+
+> **为什么不用 `POST /like` 做 toggle**：toggle 非幂等，用户双击或网络重试时最终状态取决于请求次数的奇偶性。三件套无论重复多少次结果一致。详见 [troubleshooting.md #16](troubleshooting.md)。
+
+**响应**
+
+```json
+200 OK
+{"code":0,"message":"success","data":{"liked":true,"likes":2}}
+```
+
+同时返回「是否已赞」和「最新总数」，前端拿到响应就能更新 UI，不用再发一次查询。
+
+**数据分层**
+
+| 数据 | 存放 | 角色 | 丢了怎么办 |
+|------|------|------|-----------|
+| 谁赞了哪篇 | MySQL `likes` 表 | **权威** | 不可重建 |
+| 点赞总数 | MySQL `articles.likes` 列 | **冗余计数**（同事务更新） | 可从 `likes` 表 COUNT 重建 |
+| 点赞总数 | Redis `article:like_count:{id}` | **读缓存** | 从 `articles.likes` 重建 |
+
+**读写路径**
+
+```
+写：事务(插入 likes 记录 + articles.likes 加一) → 成功后 DEL 缓存键
+读：GET Redis → 命中返回
+              → miss → 读 articles.likes → 回填（TTL 5min + 0~60s 抖动）
+              → Redis 故障 → 降级直接读 MySQL
+```
+
+**likes 表结构**
+
+| 字段 | 类型 | 约束 | 说明 |
+|------|------|------|------|
+| id | bigint unsigned | PK, auto | 主键 |
+| user_id | bigint unsigned | 联合唯一索引 priority:1 | 点赞用户 |
+| article_id | bigint unsigned | 联合唯一索引 priority:2, index | 被赞文章 |
+| created_at | datetime(3) | index | 用于「我赞过的文章」按时间排序 |
+
+> **不使用 `gorm.Model`**：它自带 `deleted_at` 软删除，而软删除会让 `(user_id, article_id)` 唯一索引失效——取消点赞后无法再次点赞，因为索引仍认为记录存在。点赞是「取消即删除」语义，硬删除才对。
+>
+> **联合唯一索引是防重复的唯一可靠手段**：应用层「先查再插」在并发下必然失效（两个请求同时查到「没点过」，然后都插入）。只有数据库的唯一索引能在原子层面裁决。实测 20 个并发请求点赞同一文章，`likes` 表只有 1 行。
+
 ## 6. 错误码规范
 
 | code | HTTP | 含义 |
@@ -330,9 +383,10 @@ Content-Type: application/json
 |----|------|------|
 | model | `models/user.go`、`article.go`、`tag.go`、`exchange_rate.go` | 只有 gorm 标签，显式声明类型 |
 | dto | `dto/response.go`、`code.go`、`auth.go`、`article.go` | API 形状 + binding 校验 + 错误码常量 |
-| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
-| service | `services/auth_service.go`、`article_service.go` | 业务规则：事务、归属校验、分页归一化、model→DTO |
-| controller | `controllers/auth_controller.go`、`article_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
+| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
+| service | `services/auth_service.go`、`article_service.go`、`like_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
+| service | `services/auth_service.go`、`article_service.go`、`like_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
+| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
 | middleware | `middleware/auth_middlewares.go` | JWT 校验，写 `username` 到 context |
 | router | `router/router.go` | **唯一依赖装配点**：repo → service → controller |
 
@@ -345,6 +399,6 @@ Content-Type: application/json
 | Group | 中间件 | 路由 |
 |-------|--------|------|
 | `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /exchangeRates` |
-| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST /exchangeRates` |
+| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /exchangeRates` |
 
 验证方法：启动日志里公开路由显示 `(3 handlers)`，鉴权路由显示 `(4 handlers)`——多出的那个就是 `AuthMiddleware`。
