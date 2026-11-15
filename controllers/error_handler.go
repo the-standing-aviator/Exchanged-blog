@@ -23,6 +23,17 @@ func respondError(ctx *gin.Context, err error) {
 	case errors.Is(err, services.ErrArticleNotFound):
 		ctx.JSON(http.StatusNotFound, dto.Fail(dto.CodeNotFound, "文章不存在"))
 
+	case errors.Is(err, services.ErrCommentNotFound):
+		ctx.JSON(http.StatusNotFound, dto.Fail(dto.CodeNotFound, "评论不存在"))
+
+	case errors.Is(err, services.ErrNestedTooDeep):
+		ctx.JSON(http.StatusBadRequest, dto.Fail(dto.CodeBadRequest, "评论最多支持两级回复"))
+
+	case errors.Is(err, services.ErrParentMismatch):
+		// 用 400 而非 404：父评论确实存在，只是不属于这篇文章，
+		// 属于「请求参数不合法」而不是「资源不存在」。
+		ctx.JSON(http.StatusBadRequest, dto.Fail(dto.CodeBadRequest, "父评论不属于该文章"))
+
 	case errors.Is(err, services.ErrForbidden):
 		ctx.JSON(http.StatusForbidden, dto.Fail(dto.CodeForbidden, "无权操作该资源"))
 

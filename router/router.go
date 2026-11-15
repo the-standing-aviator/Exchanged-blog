@@ -21,14 +21,17 @@ func SetupRouter() *gin.Engine {
 	articleRepo := repositories.NewArticleRepository(global.Db)
 	tagRepo := repositories.NewTagRepository(global.Db)
 	likeRepo := repositories.NewLikeRepository(global.Db)
+	commentRepo := repositories.NewCommentRepository(global.Db)
 
 	authService := controllers.NewAuthServiceFromConfig(userRepo)
 	articleService := services.NewArticleService(articleRepo, tagRepo, userRepo)
 	likeService := services.NewLikeService(likeRepo, userRepo, global.RedisDB)
+	commentService := services.NewCommentService(commentRepo, articleRepo, userRepo)
 
 	authController := controllers.NewAuthController(authService)
 	articleController := controllers.NewArticleController(articleService)
 	likeController := controllers.NewLikeController(likeService)
+	commentController := controllers.NewCommentController(commentService)
 
 	// ---- 公开路由 ----
 	api := r.Group("/api")
@@ -42,6 +45,9 @@ func SetupRouter() *gin.Engine {
 		// 文章列表与详情无需登录：未注册用户也能浏览，这是内容社区的基本要求
 		api.GET("/articles", articleController.List)
 		api.GET("/articles/:id", articleController.GetByID)
+
+		// 评论列表公开：游客也应能阅读讨论
+		api.GET("/articles/:id/comments", commentController.List)
 
 		api.GET("/exchangeRates", controllers.GetExchangeRates)
 	}
@@ -62,6 +68,10 @@ func SetupRouter() *gin.Engine {
 		authed.POST("/articles/:id/like", likeController.Like)
 		authed.DELETE("/articles/:id/like", likeController.Unlike)
 		authed.GET("/articles/:id/like", likeController.Status)
+
+		// 评论：发表与删除需登录，列表公开（见上）
+		authed.POST("/articles/:id/comments", commentController.Create)
+		authed.DELETE("/comments/:id", commentController.Delete)
 
 		authed.POST("/exchangeRates", controllers.CreateExchangeRate)
 	}
