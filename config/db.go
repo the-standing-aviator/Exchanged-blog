@@ -41,7 +41,13 @@ func initDB() {
 	global.Db = db
 
 	// 启动时执行一次自动迁移，避免在每次请求里做 DDL
-	if err := db.AutoMigrate(&models.User{}, &models.Article{}, &models.Tag{}, &models.ExchangeRate{}); err != nil {
+	if err := db.AutoMigrate(
+		&models.User{},
+		&models.Article{},
+		&models.Tag{},
+		&models.Like{},
+		&models.ExchangeRate{},
+	); err != nil {
 		log.Fatalf("Failed to migrate database, got error: %v", err)
 	}
 }
