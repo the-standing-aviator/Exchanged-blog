@@ -78,34 +78,37 @@ User >──< Article          （收藏关系，阶段 2）
 User 1 ──< Like            （点赞关系，阶段 2）
 ```
 
-### 4.2 表结构（阶段 1 范围）
+### 4.2 表结构（阶段 1 实现，已对齐实际建表结果）
+
+> **重要**：GORM 对**未指定 `type` 的 string 字段**在 MySQL 下默认映射为 `longtext`，而 MySQL 不允许对 `longtext` 整列建索引（Error 1170）。
+> 因此所有需要索引/唯一约束/排序的字段都**显式声明了类型与长度**。详见 [troubleshooting.md #8](troubleshooting.md)。
 
 **users**
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
 | id | bigint unsigned | PK, auto | 主键 |
-| created_at / updated_at / deleted_at | datetime | 索引 | GORM 内嵌字段 |
-| username | varchar(191) | unique, not null | 登录名 |
-| password | varchar(191) | not null | bcrypt 哈希（绝不存明文） |
+| created_at / updated_at / deleted_at | datetime(3) | 索引 | GORM 内嵌字段（软删除） |
+| username | varchar(32) | uniqueIndex, not null | 登录名，与 `dto` 的 `max=32` 对齐 |
+| password | varchar(255) | not null | bcrypt 哈希（固定 60 字符，留余量给 argon2） |
 
 **articles**
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
 | id | bigint unsigned | PK, auto | 主键 |
-| title | varchar(191) | not null | 标题 |
-| content | text | not null | 正文（用 text 而非 varchar(191)） |
-| preview | varchar(191) | | 摘要 |
-| likes | int | default 0 | 点赞数（阶段 2 接入 Redis 计数） |
-| user_id | bigint unsigned | index | 作者（阶段 1 接入） |
+| title | varchar(200) | not null, index | 标题（可排序、可前缀检索） |
+| content | text | not null | 正文（确实需要长文本） |
+| preview | varchar(500) | | 摘要，列表页展示 |
+| likes | bigint | default 0 | 点赞数（阶段 2 接入 Redis 计数） |
+| user_id | bigint unsigned | index, not null, FK→users.id | 作者 |
 
 **tags**
 
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
 | id | bigint unsigned | PK, auto | 主键 |
-| name | varchar(191) | unique, not null | 标签名 |
+| name | varchar(32) | uniqueIndex, not null | 标签名（**必须显式声明**，否则 longtext 建索引失败） |
 
 **article_tags**（GORM 自动生成的中间表）
 
@@ -119,17 +122,18 @@ User 1 ──< Like            （点赞关系，阶段 2）
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
 | id | bigint unsigned | PK, auto | 主键 |
-| from_currency / to_currency | varchar | not null | 币种 |
+| from_currency / to_currency | varchar(8) | not null, index | ISO 4217 货币码最长 3 位 |
 | rate | double | not null | 汇率 |
-| date | datetime | | 记录时间 |
+| date | datetime(3) | index | 记录时间 |
 
 ### 4.3 索引策略
 
 - `users.username` 唯一索引：登录查询高频，且需保证唯一。
-- `articles.user_id` 普通索引：查「某作者的文章」。
-- `articles.created_at` 索引：列表默认按时间倒序，分页排序依赖它。
+- `articles.user_id` 普通索引：查「某作者的文章」（个人主页、我的文章）。
+- `articles.title` 索引：支持按标题前缀检索与排序。
 - `article_tags(article_id, tag_id)` 联合主键：中间表天然去重。
-- 关键词搜索 `title/content LIKE '%kw%'` **无法用索引**，数据量大时考虑全文索引或 ES（记录为已知限制）。
+- `exchange_rates.from_currency` / `to_currency` / `date` 索引：汇率查询按币种对 + 时间过滤。
+- 关键词搜索 `title/content LIKE '%kw%'` **无法用索引**（前导通配符导致索引失效），数据量大时考虑全文索引或 ES（记录为已知限制）。
 
 ## 5. API 设计
 
@@ -171,10 +175,114 @@ User 1 ──< Like            （点赞关系，阶段 2）
 
 | 参数 | 默认 | 约束 | 说明 |
 |------|------|------|------|
-| page | 1 | ≥1 | 页码 |
-| page_size | 10 | 1~100 | 每页条数（上限防刷） |
+| page | 1 | ≥1 | 页码；`0` 或未传均归一化为 1 |
+| page_size | 10 | 1~100 | 每页条数；超 100 **截断**为 100，负数返回 400 |
 | keyword | 空 | | 标题/内容模糊搜索 |
 | tag | 空 | | 按标签名筛选 |
+
+> **校验分工**（重要）：DTO 的 `binding` 只拦**格式非法**（负数 → 400）；默认值与截断属于**业务归一化**，在 service 层完成。
+> 两处都写会产生语义冲突：binding 的 `max=100` 会让 service 的截断代码成为死代码。
+> 另外不要用 `omitempty`——它会把 `0` 当作「未传」而跳过校验（见 troubleshooting #9）。
+
+### 5.4 阶段 1 接口示例
+
+**注册**
+
+```http
+POST /api/auth/register
+Content-Type: application/json
+
+{"username": "alice", "password": "secret123"}
+```
+
+```json
+201 Created
+{"code":0,"message":"success","data":{"token":"Bearer eyJhbGciOi..."}}
+```
+
+失败：用户名已存在 → `409` `{"code":40900,"message":"用户名已存在"}`
+
+**登录** —— 成功 200 同上；失败统一返回 `401` `{"code":40100,"message":"用户名或密码错误"}`
+（用户不存在与密码错误返回**同一文案**，防止用户名枚举）
+
+**创建文章**（需鉴权）
+
+```http
+POST /api/articles
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{
+  "title": "Go 并发入门",
+  "content": "goroutine 与 channel 的基本用法",
+  "preview": "并发基础",
+  "tags": ["Go", "并发"]
+}
+```
+
+```json
+201 Created
+{
+  "code": 0, "message": "success",
+  "data": {
+    "id": 1,
+    "title": "Go 并发入门",
+    "content": "goroutine 与 channel 的基本用法",
+    "preview": "并发基础",
+    "likes": 0,
+    "tags": ["Go", "并发"],
+    "author_id": 1,
+    "author_name": "alice",
+    "created_at": "2026-11-15T20:21:06.366+08:00",
+    "updated_at": "2026-11-15T20:21:06.367+08:00"
+  }
+}
+```
+
+> `tags` 传重复名称会自动去重；不存在的标签自动创建（find-or-create）。
+> 文章与标签的写入在同一事务内完成，任一步失败全部回滚。
+
+**文章列表**
+
+```json
+200 OK
+{
+  "code": 0, "message": "success",
+  "data": {
+    "list": [
+      {
+        "id": 1,
+        "title": "Go 并发入门",
+        "preview": "并发基础",
+        "likes": 0,
+        "tags": ["Go", "并发"],
+        "author_name": "alice",
+        "created_at": "2026-11-15T20:21:06.366+08:00"
+      }
+    ],
+    "total": 1, "page": 1, "page_size": 10
+  }
+}
+```
+
+> 列表项是 `ArticleSummary`（**不含 content 全文**），减少传输量；详情接口才返回全文。
+> 无数据时 `list` 为 `[]` 而非 `null`，前端可直接遍历。
+
+**更新 / 删除** —— 均需鉴权且**仅作者本人**，否则 `403` `{"code":40300,"message":"无权操作该资源"}`
+
+**错误响应汇总（阶段 1 实测）**
+
+| 场景 | HTTP | code | message |
+|------|------|------|---------|
+| 用户名已存在 | 409 | 40900 | 用户名已存在 |
+| 用户名或密码错误 | 401 | 40100 | 用户名或密码错误 |
+| 缺少认证信息 | 401 | 40100 | 缺少认证信息 |
+| token 无效/过期 | 401 | 40100 | 认证信息无效或已过期 |
+| 修改他人文章 | 403 | 40300 | 无权操作该资源 |
+| 文章不存在 | 404 | 40400 | 文章不存在 |
+| 非法文章 ID（如 `abc`） | 400 | 40000 | 无效的文章 ID |
+| 缺必填字段 | 400 | 40000 | Key: '...' Error:Field validation ... |
+| 未预期错误 | 500 | 50000 | 服务器内部错误（详情只进日志） |
 
 ## 6. 错误码规范
 
@@ -208,3 +316,35 @@ User 1 ──< Like            （点赞关系，阶段 2）
 - **DTO 与 model 分离**：避免把数据库结构直接暴露给 API，请求/响应字段可独立演进。
 - **middleware 单数命名**：Go 惯例用单数包名，从 `middlewares/` 统一为 `middleware/`。
 - **页码分页**：博客列表需跳页与总数；游标分页留给未来的关注流。
+- **事务边界放在 repository**：`CreateWithTags` / `UpdateWithTags` 内部用 `db.Transaction` 包住「写文章 + 写中间表」。service 只决定「写什么」，不关心「怎么保证原子性」。同时把裸 `Create` / `Update` 从接口删除，防止有人绕过事务直接调。
+- **仓库层翻译 ORM 错误**：`repositories.ErrNotFound` / `ErrDuplicateKey` 让 service 不必 `import gorm`。换 ORM 时只改仓库实现，业务层零改动（依赖倒置的实际收益）。
+- **错误映射集中在 controller**：service 返回语义化 error（`ErrForbidden`），controller 的 `respondError` 翻译成 HTTP 状态 + 业务码。service 不依赖 `net/http`，未来加 gRPC/CLI 不用改业务层。
+- **500 只返回泛化文案**：真实错误写日志。`err.Error()` 可能暴露表名、字段名、SQL 片段，是攻击者侦察的信息源。
+- **超限分页参数截断而非报错**：`page_size=99999` 是一行 URL 就能发起的资源耗尽攻击；截断既保护服务端又不打断正常用户。
+- **路由拆两个 Group**：Gin 中间件按注册顺序生效，`api.Use()` 只影响之后注册的路由。用结构（两个 Group）表达意图，比依赖顺序可靠。
+- **GORM 字段显式声明类型**：未指定 `type` 的 string 在 MySQL 下映射 `longtext`，无法建索引（Error 1170）。
+
+## 9. 实现与设计的对应关系（阶段 1）
+
+| 层 | 文件 | 职责 |
+|----|------|------|
+| model | `models/user.go`、`article.go`、`tag.go`、`exchange_rate.go` | 只有 gorm 标签，显式声明类型 |
+| dto | `dto/response.go`、`code.go`、`auth.go`、`article.go` | API 形状 + binding 校验 + 错误码常量 |
+| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
+| service | `services/auth_service.go`、`article_service.go` | 业务规则：事务、归属校验、分页归一化、model→DTO |
+| controller | `controllers/auth_controller.go`、`article_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
+| middleware | `middleware/auth_middlewares.go` | JWT 校验，写 `username` 到 context |
+| router | `router/router.go` | **唯一依赖装配点**：repo → service → controller |
+
+**依赖流向**：`router → controller → service → repository → model`，单向向下，无反向依赖。
+
+**依赖注入**：repository 通过 `NewXxxRepository(db *gorm.DB)` 接收连接；service 依赖 repository **接口**；controller 依赖 service **接口**。因此单测时可逐层替换为 mock，不需要真实数据库。
+
+**路由分组（安全相关）**：
+
+| Group | 中间件 | 路由 |
+|-------|--------|------|
+| `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /exchangeRates` |
+| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST /exchangeRates` |
+
+验证方法：启动日志里公开路由显示 `(3 handlers)`，鉴权路由显示 `(4 handlers)`——多出的那个就是 `AuthMiddleware`。

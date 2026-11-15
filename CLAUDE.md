@@ -6,13 +6,21 @@
 
 Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 + 汇率工具」RESTful 后端服务，目标打磨为可写进 Go 后端简历的工程化项目。
 
-## 当前状态（截至 2026-09-29）
+## 当前状态（截至 2026-11-15）
 
 - **阶段 0（地基修复）已完成并提交**：commit `4911db5`。
-- **阶段 1（MVP：认证 + 文章）进行中**。
-- 已完成：`dto/` 三个文件、`models/tag.go`、`models/article.go` 改造、`repositories/user_repo.go`。
-- **下一步**：`repositories/article_repo.go`（文章 CRUD + 分页/搜索/标签）。
-- 工作区状态：阶段 1 改动**尚未提交**（等阶段完成后统一 review + commit）。
+- **阶段 1（MVP：认证 + 文章）已完成并通过端到端验证**。
+  - 已提交：`3709901` 标签仓库 → `ab07973` 文章业务层 → `4ede659` 控制器与路由。
+  - 待提交：`fix(model)` 显式声明字段类型（修复迁移失败与分页校验冲突）。
+  - 24 个端到端用例全部通过（认证/文章/权限/边界）。
+- **下一步**：阶段 2 —— 点赞（Redis 计数）、评论、关注、收藏。
+
+## 环境要求（本地跑起来的前置条件）
+
+1. MySQL 已建库：`CREATE DATABASE blogdb CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
+2. `.env` 存在且含 `DB_PASSWORD`、`JWT_SECRET`（模板见 `.env.example`）。
+3. Redis 在 `localhost:6379` 运行（阶段 2 起才真正使用）。
+4. 启动：`go run .`，监听 `:3000`。
 
 ## 工作方式（用户明确要求，必须遵守）
 
@@ -21,7 +29,15 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 3. **commit 内容先展示**：提交前展示「文件清单 + commit message」，用户确认后才执行 `git commit`。
 4. **按工程化标准写 commit**：遵循 Conventional Commits（`feat(scope):` / `fix(scope):` / `docs:` / `refactor:` / `test:` / `chore:`），message 说明做了什么与为什么。
 5. **禁止擅自提交**：任何时候不要主动 `git push`；`git commit` 必须先展示内容。
-6. 全程使用中文；用户是 Go 后端初学者，解释要通俗、点到面试考点。
+6. **文档必须随代码同步更新（用户已明确批评过未执行）**：
+   - 遇到问题/bug → 写入 `docs/troubleshooting.md`（现象 → 根因 → 解决 → 教训）
+   - 做设计决策 → 写入 `docs/development-journal.md` 决策记录表
+   - 每轮开发 → 写入 `docs/development-journal.md` 会话记录（做了什么、验证结果、待办）
+   - 学到可复用的知识点 → 写入 `docs/interview-notes.md`
+   - 接口/表结构变化 → 更新 `docs/architecture.md`
+   - 阶段状态变化 → 更新本文件「当前状态」
+   - **不要等用户提醒才更新文档**。
+7. 全程使用中文；用户是 Go 后端初学者，解释要通俗、点到面试考点。
 
 ## 技术栈与分层
 
@@ -44,6 +60,11 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 ## 重要约定
 
 - 分页方案：**页码分页**（`page` / `page_size` + `total`），游标分页留给未来的关注流。
-- 统一响应：`{code, message, data}`，`code=0` 表示成功；构造器 `dto.OK()` / `dto.Fail()`。
+  - 校验分工：dto 的 `binding` 只拦格式非法（负数→400）；默认值/截断属业务归一化，在 service 做。**不要用 `omitempty`**（它把 0 当「没传」）。
+- 统一响应：`{code, message, data}`，`code=0` 表示成功；构造器 `dto.OK()` / `dto.Fail()`；错误码常量在 `dto/code.go`。
 - DTO 与 model 分离：model 只带 gorm 标签，API 形状只在 dto 定义。
+- **所有需要索引/唯一约束/排序的 string 字段必须显式声明 `type`**，否则 GORM 建 `longtext` 导致建索引失败。
+- **更新时用 `Select` 显式列字段，不要用 `Save`**（`Save` 全字段更新 + 级联保存关联对象）。
 - 敏感信息绝不进仓库；本地用 `.env`，仓库只留 `.env.example`。
+- service 层不 `import gorm`、不 `import net/http`；ORM 错误在 repository 翻译，HTTP 状态在 controller 映射。
+- 作者身份从 `ctx.GetString("username")` 取，**绝不从请求体取**。

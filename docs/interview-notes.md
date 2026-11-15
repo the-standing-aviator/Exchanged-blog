@@ -134,9 +134,156 @@
 
 ---
 
-## 11. 待补充（随开发进度更新）
+## 11. 数据库事务（Transaction）
+
+**概念**：事务是一组「要么全成功、要么全回滚」的操作，保证 ACID 里的原子性（Atomicity）。
+
+**本项目怎么用**
+文章和标签是多对多，创建文章时要同时写 `articles` 表和 `article_tags` 中间表。如果文章写成功、中间表失败，就会留下一条没有标签的「半成品」文章。所以用 GORM 的 `db.Transaction`：
+
+```go
+return r.db.Transaction(func(tx *gorm.DB) error {
+    if err := tx.Omit("Tags", "Author").Create(article).Error; err != nil {
+        return err   // 返回 error → 自动 ROLLBACK
+    }
+    return tx.Model(article).Association("Tags").Replace(tags)
+})
+```
+
+**三条必须记住的规则**
+
+1. **事务内只能用 `tx`，不能用 `db`**。用 `db` 会从连接池另取一个连接，不在事务里，回滚不到它。这是最常见的错误。
+2. **返回 error 自动回滚，返回 nil 自动提交**。不需要手动 `Rollback()`/`Commit()`，GORM 会处理（内部用 defer + recover 保证 panic 时也回滚）。
+3. **事务要尽量短**。事务期间持有行锁/间隙锁，里面不要做 HTTP 请求、发消息、大循环这类慢操作，否则会拖长锁等待时间，高并发下直接拖垮数据库。
+
+**面试怎么答**
+> 「我在文章与标签的写入上用了事务，因为它们是两次写操作，必须保证原子性。GORM 的 `Transaction` 方法通过回调的返回值决定提交还是回滚，事务内所有操作必须用 `tx` 而不是 `db`，否则会脱离事务。另外我会让事务尽量短——里面不做网络调用，避免长时间持锁。」
+
+**可能的追问：事务隔离级别？**
+MySQL InnoDB 默认 REPEATABLE READ。本项目没有显式设置。如果出现「同一事务内两次读到不同结果」才需要考虑，普通 CRUD 用默认值即可。
+
+---
+
+## 12. 越权访问（IDOR）与归属校验
+
+**概念**：IDOR（Insecure Direct Object Reference，不安全的直接对象引用）指**接口只校验了「是否登录」，没校验「是否有权操作这个对象」**。攻击者改一下 URL 里的 ID 就能操作别人的数据。
+
+**本项目怎么用**
+`PUT /api/articles/:id` 和 `DELETE /api/articles/:id` 都必须校验当前登录用户是否为文章作者：
+
+```go
+func (s *articleService) assertOwner(username string, authorID uint) error {
+    user, err := s.userRepo.FindByUsername(username)
+    if err != nil {
+        return err
+    }
+    if user.ID != authorID {
+        return ErrForbidden   // → 403
+    }
+    return nil
+}
+```
+
+**另一个关键点：身份不能从请求体取**
+
+```go
+username := ctx.GetString("username")   // ✅ 来自已验证的 token
+// 而不是 req.AuthorID                    // ❌ 客户端可以随便填
+```
+
+如果让客户端传 `user_id`，攻击者就能以任意用户的名义发文——这是比 IDOR 更严重的身份伪造。
+
+**面试怎么答**
+> 「所有涉及资源修改的接口我都做了归属校验：先从 token 拿到身份，再查资源的所有者，两者不匹配返回 403。身份绝不从请求体读取，因为那是客户端可控的。这类漏洞叫 IDOR，属于 OWASP Top 10 的访问控制失效。另外我注意到 403 和 404 的差异会泄露资源是否存在，这是体验与安全的权衡，敏感场景下我会统一返回 404。」
+
+---
+
+## 13. GORM 的隐藏行为与陷阱
+
+ORM 的便利性背后有几个容易踩的坑，都是本项目实际遇到的。
+
+**陷阱 1：未指定类型的 string → `longtext`**
+
+```go
+// ❌ 迁移直接失败：Error 1170 (BLOB/TEXT column used in key specification)
+Name string `gorm:"uniqueIndex;not null"`
+
+// ✅ 显式声明
+Name string `gorm:"type:varchar(32);uniqueIndex;not null"`
+```
+
+GORM 为了兼容任意长度，把未指定类型的 string 映射成 `longtext`，而 MySQL 不允许对 `longtext` 整列建索引。
+
+**陷阱 2：`Create`/`Save` 会级联保存关联对象**
+
+```go
+// article.Author 被 Preload 填充过，Save 可能对 users 表发 UPDATE
+tx.Save(article)
+
+// ✅ 创建时 Omit，更新时 Select
+tx.Omit("Tags", "Author").Create(article)
+tx.Model(article).Select("title", "content", "preview").Updates(article)
+```
+
+**陷阱 3：`Save` 是全字段更新**
+
+`Save` 会更新所有字段，包括 `likes`、`user_id`、`created_at`。如果某天忘了保留这些值，数据就被清空。用 `Select` 显式列出可编辑字段，让更新范围在代码里可见。
+
+**陷阱 4：`Preload` 与 N+1**
+
+```go
+// ❌ N+1：每篇文章查一次标签，10 篇 = 11 次 SQL
+for _, a := range articles { db.Where("article_id = ?", a.ID).Find(&a.Tags) }
+
+// ✅ Preload：整页只多一次 SQL（WHERE article_id IN (1,2,...,10)）
+db.Preload("Tags").Find(&articles)
+```
+
+**面试怎么答**
+> 「用 ORM 要注意它的默认行为。我遇到过 GORM 把未指定类型的 string 建成 `longtext`，导致唯一索引建不了；也遇到过 `Save` 级联保存关联对象、误改其他表。所以我的原则是：需要索引/排序的字段显式声明类型和长度；更新时用 `Select` 显式声明字段而不是 `Save`；关联查询用 `Preload` 避免 N+1。」
+
+---
+
+## 14. 分页参数的安全设计
+
+**概念**：分页参数是**用户完全可控**的输入，必须假设它会被恶意使用。
+
+**风险**
+`GET /api/articles?page_size=1000000` 是一行 URL 就能发起的**资源耗尽攻击**：数据库要扫全表、应用要分配巨大内存、响应体可能几百 MB。
+
+**本项目的做法：归一化而非报错**
+
+```go
+if query.Page < 1 { query.Page = 1 }                    // 没传/非法 → 默认
+if query.PageSize < 1 { query.PageSize = 10 }
+if query.PageSize > 100 { query.PageSize = 100 }        // 超限 → 截断
+```
+
+**为什么截断优于返回 400**
+- 返回 400 会打断正常用户（前端某处把 page_size 乘大了就整页白屏）
+- 截断既保护服务端又不影响体验
+- 安全策略应该「默认安全」，而不是「要求调用方配合」
+
+**校验与归一化必须分工**
+| 层 | 职责 |
+|----|------|
+| dto binding | 只拦格式非法（负数、非数字）→ 400 |
+| service | 业务归一化（默认值、截断） |
+
+两处都写会产生语义冲突——binding 的 `max=100` 会让 service 的截断代码变成**死代码**。
+
+**`omitempty` 的陷阱**
+`binding:"omitempty,min=1"` 中，`omitempty` 的语义是「**零值就跳过所有校验**」。而 `0` 是 `int` 的零值，所以 `page_size=0` 被当成「没传」直接放行。需要区分「没传」和「传了零值」时，用指针 `*int`（`nil` 表示没传）。
+
+**面试怎么答**
+> 「分页参数我会做上限截断而不是直接报错，因为 page_size 传超大会造成数据库全表扫描和内存暴涨，是很容易被利用的资源耗尽点。截断比报错更友好也更安全。另外我把格式校验放在 DTO 层、归一化放在 service 层，避免同一个规则写两处导致其中一处成为死代码。」
+
+---
+
+## 15. 待补充（随开发进度更新）
 
 - 单元测试与 mock（阶段 4）
 - Docker 多阶段构建（阶段 4）
-- 事务与并发控制（阶段 2 点赞/评论时）
+- Redis 点赞计数的并发一致性（阶段 2）
 - 索引与慢查询优化（阶段 3）
+- 乐观锁 / 分布式锁的适用场景（阶段 2 点赞时）

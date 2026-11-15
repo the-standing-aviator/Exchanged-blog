@@ -45,6 +45,16 @@
 | 2026-09-28 | 采用 controller/service/repository/model 分层 | 单一职责、可测试、易扩展；新增 services、repositories、dto 目录 |
 | 2026-09-28 | 敏感配置改为环境变量（.env + godotenv），只提交 .env.example | 密钥/密码不进仓库；本地开发用 .env |
 | 2026-09-29 | 文章列表分页用页码分页（page/page_size + total） | 博客阅读场景需跳页与总数；游标分页留给以后关注流 |
+| 2026-11-15 | 仓库层暴露 `CreateWithTags` / `UpdateWithTags`，而非在 service 里开事务 | 事务边界跟随「一次原子数据写入」；service 只决定写什么，不关心怎么保证原子性。同时把 `Create`/`Update` 从接口删除，避免有人绕过事务直接调 |
+| 2026-11-15 | 仓库层新增 `ErrNotFound`，翻译 `gorm.ErrRecordNotFound` | 让 service 不必 `import gorm`。换 ORM 时只改仓库实现，业务层零改动（依赖倒置的实际收益） |
+| 2026-11-15 | 错误码 `code` 前三位对齐 HTTP 状态码 | 前端可两级处理：粗粒度看 HTTP 状态，精确定位看 code。HTTP 状态码语义固定且数量有限，业务错误需要更细的区分 |
+| 2026-11-15 | 500 响应只返回泛化文案，真实错误写日志 | 防信息泄露。`err.Error()` 可能暴露表名、字段名、SQL 片段，是攻击者侦察的信息源 |
+| 2026-11-15 | 作者身份从 `ctx.GetString("username")` 取，不从请求体取 | 请求体可被客户端伪造；身份必须来自服务端验证过的 token。这是最常见的权限漏洞来源 |
+| 2026-11-15 | 所有 string 字段显式声明 `type` | GORM 对未指定类型的 string 默认映射 `longtext`，导致 `tags.name` 无法建唯一索引（Error 1170），且 title/password 无法用于索引排序 |
+| 2026-11-15 | 分页校验分工：dto 只拦格式非法，归一化归 service | 两处都写会语义冲突：binding 的 `max=100` 让 service 的截断成为死代码；`omitempty` 把 `0` 当「没传」放行 |
+| 2026-11-15 | 超限 `page_size` 用截断而非 400 | `page_size=99999` 是一行 URL 就能发起的资源耗尽攻击。安全策略应「默认安全」，不要求调用方配合 |
+| 2026-11-15 | 路由拆成公开 Group 与鉴权 Group，不用 `api.Use()` | Gin 中间件按注册顺序生效，`Use` 只影响之后的路由。隐式顺序依赖是 bug 温床，用结构表达意图更可靠 |
+| 2026-11-15 | controller 改为结构体 + 接口依赖注入 | 原实现直接操作 `global.Db`，单测必须连真库。改为依赖 `services.XxxService` 接口后可注入 mock |
 
 ## 五、会话记录（Session Log）
 
@@ -98,6 +108,72 @@
   - 风险与限制、名词表
 - 意义：面试可讲「我先定非目标和验收标准再开发」，体现需求管理能力。
 
+### 2026-11-15 · 阶段 1 完成：文章 CRUD 全链路打通
+
+**完成的代码（按提交顺序）**
+
+| Commit | 内容 |
+|--------|------|
+| `3709901` | feat(repository): 新增标签数据访问层 |
+| `ab07973` | feat(service): 实现文章业务层并引入事务与归属校验 |
+| `4ede659` | feat(controller): 新增文章接口并重构认证控制器为依赖注入 |
+| 待提交 | fix(model): 显式声明字段类型修复迁移失败与分页校验冲突 |
+
+**分层落地情况**
+
+```
+router（依赖装配点）
+  ├─ 公开组：GET /articles, GET /articles/:id, GET /exchangeRates
+  └─ 鉴权组：POST/PUT/DELETE /articles, GET /auth/me, POST /exchangeRates
+       ↓
+controller（参数绑定 + 错误映射，持有 service 接口）
+       ↓
+service（业务规则：事务、归属校验、分页归一化、model→DTO 转换）
+       ↓
+repository（接口 + GORM 实现，翻译 gorm 错误为领域错误）
+       ↓
+model（只有 gorm 标签，无 binding、无 json 暴露）
+```
+
+**关键技术点落地**
+
+1. **事务**：`CreateWithTags` / `UpdateWithTags` 用 `db.Transaction` 包住「写文章 + 写中间表」。事务内所有操作使用 `tx` 而非 `db`——用 `db` 会另开连接、脱离事务、回滚不到。
+2. **越权防护（IDOR）**：`assertOwner` 校验 `user.ID == article.UserID`，不通过返回 `ErrForbidden` → 403。
+3. **防 N+1**：`Preload("Tags")` + `Preload("Author")` 是批量查询（`WHERE id IN ?`），整页只多两次 SQL。
+4. **标签去重 + find-or-create**：`IN ?` 批量查询已存在标签，map 索引，缺失的逐个创建，撞唯一索引时回查（并发兜底）。
+5. **DTO 转换集中化**：`toResponse` / `toSummary` 统一做 model → API 形状转换，`models.User.Password` 从结构上不可能泄露。
+6. **空切片而非 nil**：`make([]string, 0, len(...))` 保证无标签时序列化为 `[]` 而不是 `null`，前端可直接遍历。
+
+**端到端验证（24 个用例，实际起服务 + 连真库）**
+
+| 分类 | 用例 | 结果 |
+|------|------|------|
+| 认证 | 注册 / 重复注册 409 / 登录 / 密码错误 401 / me / 无 token 401 | 全通过 |
+| 文章 | 创建（含重复标签去重）/ 列表 / 关键词搜索 / 标签筛选 / 详情 / 软删除 | 全通过 |
+| 权限 | bob 改 alice 文章 403 / bob 删 alice 文章 403 / alice 改自己 200 | 全通过 |
+| 边界 | 不存在 404 / 非法 ID 400 / 缺必填 400 / page_size 超限截断 / 负数 400 | 全通过（修复后） |
+
+**本轮抓出的真实问题（详见 troubleshooting.md #8~#12）**
+
+| # | 问题 | 严重性 |
+|---|------|--------|
+| 8 | GORM 未指定字段类型 → `tags` 表迁移直接失败（Error 1170） | 致命，服务起不来 |
+| 9 | 分页校验与归一化冲突 → 截断代码是死代码；`omitempty` 放行 `0` | 中，安全策略失效 |
+| 10 | GORM 级联保存可能误改 `users` 表（`Save` 全字段更新） | 高，数据损坏风险 |
+| 11 | `api.Use()` 顺序陷阱 → 公开路由可能被意外要求登录 | 中，脆弱设计 |
+| 12 | Windows 终端 GBK 编码 → 测试数据变 U+FFFD（非服务端 bug） | 低，但暴露 Go JSON 静默替换行为 |
+
+**教训（写给自己的）**
+- **「能编译」≠「能跑」**。`go build` + `go vet` 全绿的情况下，服务第一次启动就因建表失败退出。端到端冒烟测试是必需环节，不能省。
+- **测试方式本身也可能是 bug 源**。遇到乱码先查数据真实字节，不要一上来就怀疑代码。
+- **文档必须随代码同步更新**。本轮前期只写代码不更新文档，导致问题记录滞后，是执行纪律问题。
+
+**待办**
+- [ ] 更新 architecture.md 的 API 清单（补齐实际实现的接口与请求/响应示例）
+- [ ] 更新 interview-notes.md（补充事务、IDOR、GORM 陷阱三个知识点）
+- [ ] 更新 CLAUDE.md 的「当前状态」
+- [ ] 阶段 2：点赞（Redis 计数）、评论、关注、收藏
+
 ## 六、已知问题清单（来自初次代码审查）
 
 - [x] JWT Bearer 前缀拼接/解析不匹配，鉴权实际不可用（utils.go）→ 阶段0修复
@@ -107,6 +183,16 @@
 - [x] db.DB() 错误检查顺序错误，可能 panic（config/db.go）→ 已修复
 - [x] 每次请求都执行 AutoMigrate（多个 controller）→ 移到启动时一次
 - [x] go.mod 依赖标记混乱（直接依赖被标为 indirect）→ go mod tidy 已修复
-- [ ] like_controller 为空、article 路由未接入 router → 阶段1处理
-- [ ] 重复用户名返回 500（应 409）→ 阶段1统一错误处理时处理
-- [ ] 列表接口无分页 → 阶段1处理
+- [x] like_controller 为空、article 路由未接入 router → 阶段1已接入（like 留到阶段2）
+- [x] 重复用户名返回 500（应 409）→ 阶段1已改为 409 + code 40900
+- [x] 列表接口无分页 → 阶段1已实现页码分页 + 关键词 + 标签筛选
+- [x] GORM 未指定字段类型导致迁移失败 → 2026-11-15 修复（troubleshooting #8）
+- [x] 分页校验与归一化冲突 → 2026-11-15 修复（troubleshooting #9）
+- [x] controller 直接操作 global.Db，无法单测 → 2026-11-15 改为接口注入
+- [x] 路由 `api.Use()` 顺序依赖 → 2026-11-15 拆为公开组/鉴权组
+- [ ] `exchange_rate_controller.go` 仍是裸函数 + global.Db + 裸 `gin.H` 响应 → 阶段3统一改造
+- [ ] `UpdateArticleRequest` 目前是 PUT 整体替换语义，前端只改标题会清空正文 → 视需要改 PATCH
+- [ ] `LIKE '%kw%'` 无法使用索引，数据量大后需改全文索引或 ES → 阶段4评估
+- [ ] 文章+标签创建已用事务，但标签 find-or-create 在事务外 → 标签可能成为孤儿数据（可接受，标签可复用）
+- [ ] 缺少单元测试 → 阶段4
+- [ ] 数据库旧密码仍在 git 历史，必须轮换 → 用户操作项
