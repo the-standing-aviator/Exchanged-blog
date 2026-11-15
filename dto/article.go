@@ -44,9 +44,15 @@ type ArticleSummary struct {
 }
 
 // ArticleListQuery 文章列表查询参数（来自 URL 查询串）。
+//
+// 校验分工：dto 只拦「明显非法」的输入（负数、非数字），
+// 「没传 → 用默认值」「太大 → 截断到上限」这类归一化交给 service，
+// 因为那是业务策略而非格式问题。两处都写会产生语义冲突
+// （binding 报 400，service 的截断逻辑永远走不到）。
+// 注意不要用 omitempty：它会把 0 当作「没传」而跳过校验。
 type ArticleListQuery struct {
-	Page     int    `form:"page" binding:"omitempty,min=1"`
-	PageSize int    `form:"page_size" binding:"omitempty,min=1,max=100"`
+	Page     int    `form:"page" binding:"min=0"`
+	PageSize int    `form:"page_size" binding:"min=0"`
 	Keyword  string `form:"keyword"` // 标题/内容关键词搜索
 	Tag      string `form:"tag"`     // 按标签筛选
 }

@@ -2,14 +2,15 @@ package models
 
 import "gorm.io/gorm"
 
-// Article 文章。字段只关心数据库约束，API 形状由 dto 层负责。
 type Article struct {
 	gorm.Model
-	Title   string `gorm:"not null"`
-	Content string `gorm:"not null;type:text"`
-	Preview string
+	Title   string `gorm:"type:varchar(200);not null;index"`
+	Content string `gorm:"type:text;not null"`
+	// Preview 摘要：列表页展示，长度可控，用 varchar 便于未来做前缀检索。
+	Preview string `gorm:"type:varchar(500)"`
 	Likes   int    `gorm:"default:0"`
-	UserID  uint   `gorm:"index;not null"` // 作者 ID，外键指向 users.id
-	Author  User   `gorm:"foreignKey:UserID" json:"-"`
-	Tags    []Tag  `gorm:"many2many:article_tags;"`
+	// UserID 建索引：按作者查文章是高频查询（个人主页、我的文章）。
+	UserID uint  `gorm:"index;not null"`
+	Author User  `gorm:"foreignKey:UserID" json:"-"`
+	Tags   []Tag `gorm:"many2many:article_tags;"`
 }
