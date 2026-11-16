@@ -11,6 +11,8 @@ import (
 type UserRepository interface {
 	Create(user *models.User) error
 	FindByUsername(username string) (*models.User, error)
+	// FindByID 按主键查用户。关注、查看他人主页等场景需要。
+	FindByID(id uint) (*models.User, error)
 }
 
 // userRepository 是接口的实现，持有数据库连接。
@@ -35,6 +37,20 @@ func (r *userRepository) Create(user *models.User) error {
 func (r *userRepository) FindByUsername(username string) (*models.User, error) {
 	var user models.User
 	if err := r.db.Where("username = ?", username).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &user, nil
+}
+
+func (r *userRepository) FindByID(id uint) (*models.User, error) {
+	var user models.User
+	if err := r.db.First(&user, id).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
 		return nil, err
 	}
 	return &user, nil
