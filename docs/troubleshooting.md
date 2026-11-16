@@ -1010,6 +1010,288 @@ WHERE favorites.user_id = ? AND articles.deleted_at IS NULL
 - **JOIN 的 `ON` 与 `WHERE` 在 INNER JOIN 下等价，但在 LEFT JOIN 下语义完全不同**。写 JOIN 时想清楚「这个条件是关联条件还是过滤条件」。
 - 设计软删除时，要同时想清楚所有引用它的地方怎么处理——这是软删除的主要成本。
 
+---
+
+## 27. 自关联多对多：为什么不用 GORM 的 many2many
+
+**背景**
+关注关系中，`follower_id` 和 `following_id` **都指向 users 表**——这是自关联。
+
+**GORM 的 many2many 写法（不采用）**
+
+```go
+type User struct {
+    Followings []User `gorm:"many2many:follows;"`
+}
+```
+
+**三个问题**
+
+1. **列名冲突**：GORM 生成的中间表两个外键列都叫 `user_id`，必须额外配置：
+   ```go
+   gorm:"many2many:follows;joinForeignKey:UserID;joinReferences:FollowID"
+   ```
+   配置复杂且容易写错。
+
+2. **无法表达方向性**：`many2many` 表达的是「无序集合关系」。但关注是**有方向的**：
+   ```
+   alice 关注 bob  →  (follower=alice, following=bob)
+   bob 关注 alice  →  (follower=bob, following=alice)
+   ```
+   这是**两条独立记录**，不是同一条关系的两个方向。用 `many2many` 表达会让人误以为是「对称关系」。
+
+3. **无法携带属性**：关注时间、特别关注、消息免打扰等属性没地方放。虽然 GORM 支持 `SetupJoinTable` 自定义中间表模型，但配置更复杂。
+
+**本项目的做法：显式中间表模型**
+
+```go
+type Follow struct {
+    ID          uint
+    FollowerID  uint  // 谁关注（主动方）
+    FollowingID uint  // 关注谁（被动方）
+    CreatedAt   time.Time
+}
+```
+
+语义一目了然，且可以自由扩展属性。
+
+**查询的对称性**
+
+关注列表和粉丝列表的 SQL 完全对称，只有两列互换：
+
+```sql
+-- 我关注的人：JOIN 被关注者，过滤关注者
+JOIN users ON users.id = follows.following_id
+WHERE follows.follower_id = ?
+
+-- 我的粉丝：JOIN 关注者，过滤被关注者
+JOIN users ON users.id = follows.follower_id
+WHERE follows.following_id = ?
+```
+
+抽成一个函数用参数控制：
+
+```go
+func (r *followRepository) listByDirection(joinCol, filterCol string, ...) 
+```
+
+**教训**
+- **ORM 的便利性有边界**。自关联、需要携带属性的关联、有方向的关联，用显式中间表模型更清晰。
+- 对称逻辑（两个方向、两种类型）抽成一个参数化函数，避免「改了一处忘了另一处」。
+- 面试问「怎么设计关注关系」，能说出「不用 many2many 的三个理由」比只会写 `many2many` 更有深度。
+
+---
+
+## 28. 可选鉴权：公开接口如何兼顾登录态
+
+**问题**
+用户主页是公开数据（未登录也能看），但登录后应该额外返回「我是否已关注他」。
+
+**三种方案**
+
+| 方案 | 做法 | 问题 |
+|------|------|------|
+| 全部要求登录 | 用 `AuthMiddleware` | 未登录看不到主页，产品体验差 |
+| 两个接口 | `/users/:id` 和 `/users/:id/with-relation` | 接口冗余，客户端要判断调哪个 |
+| **可选鉴权** | 有 token 就解析，没有也放行 | 无（本项目采用） |
+
+**实现**
+
+```go
+func OptionalAuthMiddleware() gin.HandlerFunc {
+    return func(ctx *gin.Context) {
+        token := ctx.GetHeader("Authorization")
+        if token == "" {
+            ctx.Next()          // 没 token，放行
+            return
+        }
+
+        username, err := utils.ParseJWT(token, ...)
+        if err != nil {
+            ctx.Next()          // token 无效，也放行（当作未登录）
+            return
+        }
+
+        ctx.Set(usernameKey, username)
+        ctx.Next()
+    }
+}
+```
+
+**与 `AuthMiddleware` 的唯一区别：token 无效时不 `Abort`。**
+
+**为什么这个区别重要**
+
+```
+场景：用户 token 过期了，正在浏览别人主页
+
+AuthMiddleware：        → 401，主页打不开
+OptionalAuthMiddleware：→ 200，主页能看，只是 is_following 恒为 false
+```
+
+**公开内容的访问不应该因为「附带凭证过期」而被阻断。** 用户只是随便看看，不该被强制跳转登录页。
+
+**实测验证**
+
+| 请求 | 结果 |
+|------|------|
+| `GET /users/2`（无 token） | 200，`is_following: false` |
+| `GET /users/2`（有效 token，已关注） | 200，`is_following: true` |
+| `GET /users/2`（**无效 token**） | **200**，`is_following: false` |
+| `POST /users/2/follow`（无效 token） | **401** |
+
+**安全注意**
+`OptionalAuth` **只能用于公开数据接口**。任何需要「确认身份才能操作」的接口必须用 `AuthMiddleware`——用错就是越权漏洞。
+
+**教训**
+- 「是否登录」和「是否允许访问」是两个独立的问题。多数 API 把它们混在一起，导致「token 过期 → 什么都看不了」。
+- 新增中间件时，必须明确它的适用范围并写在注释里。`OptionalAuth` 被误用到写接口上是严重的安全问题。
+- 未登录的表达用空字符串而非 `nil`/`*User`，让 controller 保持极简（service 内部判断）。
+
+---
+
+## 29. 业务规则校验为什么必须在服务端
+
+**现象**
+「不能关注自己」这条规则，前端可以给按钮加 `disabled`，但服务端仍必须校验。
+
+**根因**
+前端校验是**体验优化**，不是**数据保护**。客户端可以绕过一切前端校验：
+
+```bash
+# alice 的 ID 是 1，直接发请求关注自己
+curl -X POST /api/users/1/follow -H "Authorization: <alice的token>"
+```
+
+**后果**
+- 粉丝数可以被自己刷——这是**数据污染**，不是安全问题但同样严重
+- 社交产品的粉丝数是公开指标，能被自己刷就失去意义
+
+**解决**
+
+```go
+if me.ID == targetID {
+    return nil, ErrCannotFollowSelf
+}
+```
+
+**同类规则**
+
+| 规则 | 为什么服务端必须校验 |
+|------|-------------------|
+| 不能关注自己 | 否则粉丝数可自刷 |
+| 只能改自己的文章 | 否则越权（IDOR） |
+| 评论只能两级 | 否则数据深度失控 |
+| 分页大小上限 | 否则资源耗尽攻击 |
+| 父评论必须同文章 | 否则跨文章脏数据 |
+
+**校验顺序的技巧**
+
+```go
+// 先查自己（内存比较，不查库）
+if me.ID == targetID { return ... }
+
+// 再查目标用户（需要查库）
+if _, err := s.userRepo.FindByID(targetID); err != nil { ... }
+```
+
+把不需要数据库的校验放前面，能省一次查询。这类优化成本为零，但需要养成习惯。
+
+**教训**
+- **前端校验永远只是 UX，不是安全边界**。所有约束都必须在服务端重新校验。
+- 校验顺序按「成本从低到高」排列：内存判断 → 单次查询 → 多次查询 → 写操作。
+- 面试问「前后端都校验是不是重复劳动」，答：「前端是体验，后端是保证。前端能给出即时反馈，后端能防止绕过。两者目的不同，不是重复。」
+
+---
+
+## 30. 返回 400 还是 403：语义区分
+
+**问题**
+「不能关注自己」应该返回 400 还是 403？
+
+**答案：400。**
+
+| 状态码 | 含义 | 例子 |
+|--------|------|------|
+| **400 Bad Request** | 请求本身不合法 | 关注自己、分页参数为负、父评论跨文章 |
+| **403 Forbidden** | 身份已确认，但无权限 | 改别人的文章、删别人的评论 |
+| 401 Unauthorized | 未认证（没登录/token 无效） | 未带 token 访问需鉴权接口 |
+| 404 Not Found | 资源不存在 | 文章/评论/用户不存在 |
+
+**判断方法**
+
+问自己：**「换个身份做同样的请求，能成功吗？」**
+
+- 改别人的文章 → 换成文章作者就能成功 → **403**（权限问题）
+- 关注自己 → 换任何身份都不行（永远是自己关注自己）→ **400**（请求不合法）
+
+**本项目的实际映射**
+
+```go
+// 403：身份不够
+case errors.Is(err, services.ErrForbidden):
+    ctx.JSON(http.StatusForbidden, ...)      // 改别人的文章/评论
+
+// 400：请求不合法
+case errors.Is(err, services.ErrCannotFollowSelf):
+    ctx.JSON(http.StatusBadRequest, ...)     // 关注自己
+case errors.Is(err, services.ErrParentMismatch):
+    ctx.JSON(http.StatusBadRequest, ...)     // 父评论不属于该文章
+case errors.Is(err, services.ErrNestedTooDeep):
+    ctx.JSON(http.StatusBadRequest, ...)     // 三级嵌套
+```
+
+**一个容易搞错的：父评论跨文章**
+- 用 404 的话，客户端会以为「评论被删了」
+- 用 403 的话，客户端会以为「我没权限」
+- 用 400 才对：**父评论存在，但你给的参数组合不合法**
+
+**教训**
+- 状态码是 API 契约的一部分，客户端会据此做不同处理（403 提示「无权限」，401 跳登录页，400 显示错误信息）。
+- 用错状态码会让客户端逻辑变复杂——比如全部返回 500，客户端就只能弹「未知错误」。
+- 面试问「401 和 403 的区别」，这是标准答案：401 是「你是谁我不知道」，403 是「我知道你是谁，但你不能做这个」。
+
+**现象（设计决策）**
+文章被作者删除后，别人对它的收藏/点赞记录还在数据库里。这些记录该怎么处理？
+
+**三种方案**
+
+| 方案 | 做法 | 问题 |
+|------|------|------|
+| 级联删除 | 删文章时同时删掉所有收藏/点赞 | 文章恢复后关联关系永久丢失 |
+| 保留 + 查询时过滤 | JOIN 条件带 `articles.deleted_at IS NULL` | 无（本项目采用） |
+| 不处理 | 关联记录照常返回 | 用户看到点进去 404 的死链接 |
+
+**本项目的选择：保留记录 + 查询时过滤**
+
+```go
+r.db.Table("favorites").
+    Joins("JOIN articles ON articles.id = favorites.article_id AND articles.deleted_at IS NULL").
+    Where("favorites.user_id = ?", userID)
+```
+
+实测验证：
+- 文章 3 被软删除后，`favorites` 表里 `(user_id=1, article_id=3)` 的记录**仍然存在**
+- 收藏列表里**不再显示**文章 3
+
+**为什么保留记录**
+软删除的语义是「暂时隐藏，可能恢复」。如果级联删除收藏记录，文章一旦恢复，用户之前收藏的关系就永久丢失了——用户会困惑「我明明收藏过」。
+
+**为什么在 JOIN 里过滤而不是在 WHERE 里**
+```sql
+-- ON 里：关联条件的一部分
+JOIN articles ON articles.id = favorites.article_id AND articles.deleted_at IS NULL
+
+-- WHERE 里：过滤条件
+WHERE favorites.user_id = ? AND articles.deleted_at IS NULL
+```
+对 INNER JOIN 来说两者等价，但写在 `ON` 里语义更清晰：这是「我要关联到一篇未删除的文章」，而不是「关联完再筛掉」。将来若改成 LEFT JOIN，行为差异就体现出来了——`ON` 条件保留左表行，`WHERE` 条件会过滤掉。
+
+**教训**
+- 软删除的关联数据要区分「删除关系」和「隐藏关系」。多数场景应该隐藏而非删除。
+- **JOIN 的 `ON` 与 `WHERE` 在 INNER JOIN 下等价，但在 LEFT JOIN 下语义完全不同**。写 JOIN 时想清楚「这个条件是关联条件还是过滤条件」。
+- 设计软删除时，要同时想清楚所有引用它的地方怎么处理——这是软删除的主要成本。
+
 **现象**
 用 `curl -d '{"content":"中文"}'` 提交评论，数据库里存的是 `EFBFBD`（U+FFFD 替换字符）。
 

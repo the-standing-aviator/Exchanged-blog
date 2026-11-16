@@ -163,9 +163,11 @@ User 1 ──< Like            （点赞关系，阶段 2）
 | GET | /api/articles/:id/comments | 否 | 评论列表 | 2 ✅ |
 | POST | /api/articles/:id/comments | 是 | 发表评论/回复 | 2 ✅ |
 | DELETE | /api/comments/:id | 是 | 删除评论（仅作者） | 2 ✅ |
-| POST | /api/users/:id/follow | 是 | 关注/取关 | 2 |
-| GET | /api/users/:id/following | 否 | 关注列表 | 2 |
-| GET | /api/users/:id/followers | 否 | 粉丝列表 | 2 |
+| POST | /api/users/:id/follow | 是 | 关注（幂等） | 2 ✅ |
+| DELETE | /api/users/:id/follow | 是 | 取消关注（幂等） | 2 ✅ |
+| GET | /api/users/:id/following | 否 | 关注列表 | 2 ✅ |
+| GET | /api/users/:id/followers | 否 | 粉丝列表 | 2 ✅ |
+| GET | /api/users/:id | 可选 | 用户主页 | 2 ✅ |
 | POST | /api/articles/:id/favorite | 是 | 收藏（幂等） | 2 ✅ |
 | DELETE | /api/articles/:id/favorite | 是 | 取消收藏（幂等） | 2 ✅ |
 | GET | /api/articles/:id/favorite | 是 | 查询收藏状态 | 2 ✅ |
@@ -528,6 +530,101 @@ GORM 的 `Preload` 只对 `Find`/`First` 生效，对 `Scan` **无效**。所以
 
 `GET /api/users/me/favorites` 而不是 `/users/:id/favorites`：`me` 由服务端从 token 解析，客户端无从指定查谁，**从设计上消除越权面**，比依赖 `id == 当前用户` 的校验更可靠（校验会漏写，结构不会）。
 
+### 5.8 关注接口（阶段 2）
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|------|------|------|------|
+| POST | /api/users/:id/follow | 是 | 关注（幂等） |
+| DELETE | /api/users/:id/follow | 是 | 取消关注（幂等） |
+| GET | /api/users/:id/following | 否 | 关注列表（公开） |
+| GET | /api/users/:id/followers | 否 | 粉丝列表（公开） |
+| GET | /api/users/:id | 可选 | 用户主页 |
+
+**权限划分的理由**
+
+| 接口 | 鉴权 | 理由 |
+|------|------|------|
+| 关注/取关 | 需登录 | 必须有「我」这个主体 |
+| 关注/粉丝列表 | 公开 | 社交产品的核心是让人看到连接关系 |
+| 用户主页 | **可选鉴权** | 公开数据，但登录后额外返回 `is_following` |
+
+**follows 表结构（自关联）**
+
+| 字段 | 类型 | 约束 | 说明 |
+|------|------|------|------|
+| id | bigint unsigned | PK, auto | 主键 |
+| follower_id | bigint unsigned | 联合唯一索引 `uk_follow` priority:1 | 关注者（主动方） |
+| following_id | bigint unsigned | 联合唯一索引 priority:2 + **单独 index** | 被关注者（被动方） |
+| created_at | datetime(3) | index | 关注时间 |
+
+> **为什么不用 GORM 的 `many2many` 自关联**：
+> 1. 生成的中间表两个外键列都叫 `user_id`，需额外配置；
+> 2. 无法表达**方向性**——`A 关注 B` 与 `B 关注 A` 是两条独立记录，不是同一条关系的两面；
+> 3. 无法携带关注时间等属性。
+>
+> **`following_id` 为什么单独建索引**：查粉丝是 `WHERE following_id = ?`，跳过联合索引左列 `follower_id`，违反最左前缀。
+
+**主页响应**
+
+```json
+// 已登录且已关注
+{"code":0,"message":"success","data":{
+  "id":2,"username":"bob",
+  "following_count":1,"follower_count":1,
+  "is_following":true
+}}
+
+// 未登录（同一用户）
+{"code":0,"message":"success","data":{
+  "id":2,"username":"bob",
+  "following_count":1,"follower_count":0,
+  "is_following":false
+}}
+```
+
+**OptionalAuthMiddleware**
+
+主页用可选鉴权而非强制鉴权：
+
+```go
+api.GET("/users/:id", middleware.OptionalAuthMiddleware(), followController.Profile)
+```
+
+| token 情况 | 行为 |
+|-----------|------|
+| 无 token | 放行，`is_following` 恒为 false |
+| 有效 token | 解析身份，返回真实的 `is_following` |
+| **无效/过期 token** | **放行**（降级为未登录），不返回 401 |
+
+> **为什么**：公开内容的访问不应因为「附带凭证过期」而被阻断。用户只是浏览主页，不该被强制跳登录页。
+>
+> **安全警告**：`OptionalAuthMiddleware` **只能用于公开数据接口**。写接口用错它就是越权漏洞（攻击者不带 token 也能通过）。
+
+**关注/粉丝列表的对称查询**
+
+两个方向的 SQL 完全对称，只有两列互换：
+
+```sql
+-- 关注列表：JOIN 被关注者，过滤关注者
+JOIN users ON users.id = follows.following_id AND users.deleted_at IS NULL
+WHERE follows.follower_id = ?
+
+-- 粉丝列表：JOIN 关注者，过滤被关注者
+JOIN users ON users.id = follows.follower_id AND users.deleted_at IS NULL
+WHERE follows.following_id = ?
+```
+
+抽成参数化函数 `listByDirection(joinCol, filterCol, ...)`，避免两份几乎相同的 SQL 出现「改一忘一」。
+
+**业务校验**
+
+| 规则 | 返回 | 理由 |
+|------|------|------|
+| 不能关注自己 | 400 | 请求本身不合法（换任何身份都不行），不是权限问题 |
+| 目标用户必须存在 | 404 | 否则留下指向不存在用户的关注记录 |
+| 重复关注 | 200（幂等） | 与点赞、收藏一致 |
+| 列表查询目标用户不存在 | 404 | 否则空列表无法区分「用户不存在」与「没关注任何人」 |
+
 ## 6. 错误码规范
 
 | code | HTTP | 含义 |
@@ -572,13 +669,12 @@ GORM 的 `Preload` 只对 `Find`/`First` 生效，对 `Scan` **无效**。所以
 
 | 层 | 文件 | 职责 |
 |----|------|------|
-| model | `models/user.go`、`article.go`、`tag.go`、`exchange_rate.go` | 只有 gorm 标签，显式声明类型 |
-| dto | `dto/response.go`、`code.go`、`auth.go`、`article.go` | API 形状 + binding 校验 + 错误码常量 |
-| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`comment_repo.go`、`favorite_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
-| service | `services/auth_service.go`、`article_service.go`、`like_service.go`、`comment_service.go`、`favorite_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
-| service | `services/auth_service.go`、`article_service.go`、`like_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
-| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`comment_controller.go`、`favorite_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
-| middleware | `middleware/auth_middlewares.go` | JWT 校验，写 `username` 到 context |
+| model | `models/user.go`、`article.go`、`tag.go`、`like.go`、`comment.go`、`favorite.go`、`follow.go`、`exchange_rate.go` | 只有 gorm 标签，显式声明类型 |
+| dto | `dto/response.go`、`code.go`、`auth.go`、`article.go`、`like.go`、`comment.go`、`favorite.go`、`follow.go` | API 形状 + binding 校验 + 错误码常量 |
+| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`comment_repo.go`、`favorite_repo.go`、`follow_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
+| service | `services/auth_service.go`、`article_service.go`、`like_service.go`、`comment_service.go`、`favorite_service.go`、`follow_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
+| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`comment_controller.go`、`favorite_controller.go`、`follow_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
+| middleware | `middleware/auth_middlewares.go` | `AuthMiddleware`（强制）+ `OptionalAuthMiddleware`（可选） |
 | router | `router/router.go` | **唯一依赖装配点**：repo → service → controller |
 
 **依赖流向**：`router → controller → service → repository → model`，单向向下，无反向依赖。
@@ -589,7 +685,8 @@ GORM 的 `Preload` 只对 `Find`/`First` 生效，对 `Scan` **无效**。所以
 
 | Group | 中间件 | 路由 |
 |-------|--------|------|
-| `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /articles/:id/comments`、`GET /exchangeRates` |
-| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /articles/:id/comments`、`DELETE /comments/:id`、`POST/DELETE/GET /articles/:id/favorite`、`GET /users/me/favorites`、`POST /exchangeRates` |
+| `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /articles/:id/comments`、`GET /users/:id/following`、`GET /users/:id/followers`、`GET /exchangeRates` |
+| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /articles/:id/comments`、`DELETE /comments/:id`、`POST/DELETE/GET /articles/:id/favorite`、`GET /users/me/favorites`、`POST/DELETE /users/:id/follow`、`POST /exchangeRates` |
+| `/api` + OptionalAuthMiddleware | 可选 JWT | `GET /users/:id`（主页） |
 
-验证方法：启动日志里公开路由显示 `(3 handlers)`，鉴权路由显示 `(4 handlers)`——多出的那个就是 `AuthMiddleware`。
+验证方法：启动日志里公开路由显示 `(3 handlers)`，带中间件的显示 `(4 handlers)`——多出的那个就是中间件。
