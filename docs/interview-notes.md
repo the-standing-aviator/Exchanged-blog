@@ -615,10 +615,138 @@ PageSize int `form:"page_size" binding:"omitempty,min=1"`
 
 ---
 
-## 24. 待补充（随开发进度更新）
+## 24. 什么时候该用缓存，什么时候不该用
+
+**本项目的对照实验**：同样是「用户对文章的操作」，点赞用了 Redis，收藏没用。
+
+| 维度 | 点赞 | 收藏 |
+|------|------|------|
+| 公开展示计数 | ✅ 文章上显示「N 赞」 | ❌ 不显示 |
+| 访问模式 | 高频读——每次文章列表都要读 10 个计数 | 低频——只有「我的收藏」页 |
+| 数据能否重建 | ✅ 可 COUNT | ✅ 可 COUNT（但没人查） |
+| 用了缓存吗 | ✅ Redis | ❌ 没有 |
+
+**判断标准**
+
+1. **访问频率**：高频读才值得缓存。低频查询加缓存只是增加复杂度。
+2. **数据能否重建**：不能重建的（权威数据）必须落库，不能只放缓存。
+3. **一致性要求**：强一致的场景（余额、库存）不适合缓存，或需要复杂的失效策略。
+4. **缓存收益 vs 复杂度**：收藏加缓存要处理「取消收藏后失效」「文章删除后失效」，但收益是省下几次低频查询——**不划算**。
+
+**面试怎么答**
+> 「我的项目里点赞用了 Redis 缓存计数，收藏没用。因为点赞数要公开展示在每篇文章上，列表页一次渲染 10 篇就要读 10 个计数，是高频读；而收藏数不公开，唯一查询是『我的收藏列表』，低频且必须 join 文章表拿详情，加缓存只有复杂度没有收益。判断标准是访问模式和数据能否重建，不是『用了缓存显得高级』。」
+
+**这个回答的价值在于展示了「知道什么时候不用」的判断力。**
+
+---
+
+## 25. API 路径设计：用 `me` 消除越权面
+
+**问题**：获取「当前用户的收藏列表」，路径怎么设计？
+
+```
+方案 A: GET /api/users/:id/favorites
+方案 B: GET /api/users/me/favorites
+```
+
+**方案 A 的问题**
+
+`:id` 是客户端可控的。必须额外校验：
+
+```go
+id := ctx.Param("id")
+if id != currentUserID {
+    return 403
+}
+```
+
+漏掉这个校验就是**越权**（IDOR）——任何人改 URL 就能看别人的收藏。而校验可能被漏写、被后人改坏。
+
+**方案 B 的优势**
+
+```go
+username := ctx.GetString("username")   // 只能查自己，客户端无从干预
+```
+
+**从设计上让错误不可能发生**，而不是「靠校验防止错误」。
+
+**同类做法**
+- GitHub：`/user/repos`、`/user/starred`
+- Twitter：`/1.1/account/settings`
+
+**面试怎么答**
+> 「需要『当前用户』的接口我用 `/users/me/xxx` 而不是 `/users/:id/xxx`。因为 `:id` 客户端可控，必须额外校验否则就是越权；用 `me` 服务端从 token 取身份，客户端没有机会指定查谁。这是『从设计上消除错误』而不是『靠校验防止错误』——校验会漏，结构不会。」
+
+**追问：`/users/me` 和 `/users/:id` 路由会冲突吗？**
+> 「Gin 里静态段优先于参数段，`me` 会正确匹配到 `/users/me` 而不是被当成 `:id`。但要注意如果加 `GET /users/:id`，得确认 `me` 不被解析成 ID。」
+
+---
+
+## 26. JOIN 时 `ON` 与 `WHERE` 的区别
+
+**INNER JOIN 下等价，LEFT JOIN 下完全不同。**
+
+```sql
+-- 写在 ON：关联条件的一部分
+SELECT * FROM favorites f
+JOIN articles a ON a.id = f.article_id AND a.deleted_at IS NULL
+WHERE f.user_id = 1;
+
+-- 写在 WHERE：过滤条件
+SELECT * FROM favorites f
+JOIN articles a ON a.id = f.article_id
+WHERE f.user_id = 1 AND a.deleted_at IS NULL;
+```
+
+对 INNER JOIN 来说结果一样。但换成 LEFT JOIN：
+
+| 写法 | 结果 |
+|------|------|
+| `ON ... AND a.deleted_at IS NULL` | 保留 favorites 的行，articles 字段为 NULL |
+| `WHERE ... AND a.deleted_at IS NULL` | **过滤掉** articles 为 NULL 的行，退化成 INNER JOIN |
+
+**本项目的选择**：写在 `ON` 里，因为语义是「我要关联到一篇**未删除的**文章」，而不是「关联完再筛掉」。
+
+**面试怎么答**
+> 「JOIN 的 `ON` 是关联条件，`WHERE` 是过滤条件。INNER JOIN 下两者等价，但 LEFT JOIN 下 `WHERE` 里的条件会过滤掉左表没有匹配的行，把 LEFT JOIN 退化成 INNER JOIN——这是很常见的坑。我写 JOIN 时会想清楚这个条件是『怎么关联』还是『要过滤什么』。」
+
+---
+
+## 27. 批量查询的顺序问题（`IN` 不保证顺序）
+
+**问题**
+```go
+ids := []uint{3, 1, 2}                          // 想要的顺序
+articles := db.Where("id IN ?", ids).Find(&as)  // 返回顺序？
+```
+
+**答案：不保证。** SQL 标准规定没有 `ORDER BY` 就没有顺序保证。MySQL 可能按主键顺序返回 `[1,2,3]`，也可能按索引扫描顺序。
+
+**本项目的场景**
+
+收藏列表要「按收藏时间倒序」，第一次查询拿到了 `[文章3, 文章2]`（按收藏时间）。补关联时用 `IN (3, 2)` 查，返回可能是 `[文章2, 文章3]`。直接按下标组装，顺序就错了。
+
+**解决：用 map 还原**
+
+```go
+byID := make(map[uint]models.Article, len(fullArticles))
+for _, a := range fullArticles { byID[a.ID] = a }
+
+for i := range articles {           // 按原始顺序遍历
+    full := byID[articles[i].ID]    // 用 map 取，不依赖返回顺序
+    list = append(list, ...)
+}
+```
+
+**面试怎么答**
+> 「`WHERE id IN (?)` 的返回顺序不可依赖，SQL 没有 `ORDER BY` 就不保证顺序。所以批量查之后我用 map 按 ID 索引，再按原始顺序组装。如果直接按下标对应，『按时间倒序』这种语义就失效了，而且这种 bug 在小数据量下可能测不出来——数据量大了索引扫描顺序变了才暴露。」
+
+---
+
+## 28. 待补充（随开发进度更新）
 
 - 单元测试与 mock（阶段 4）
 - Docker 多阶段构建（阶段 4）
 - 索引与慢查询优化（阶段 3）
 - 自关联多对多（阶段 2 关注模块）
-- 收藏功能的分页与排序（阶段 2 收藏模块）
+- 软删除与关联数据的处理策略（已部分覆盖 #26 troubleshooting）

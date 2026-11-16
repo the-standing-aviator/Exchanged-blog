@@ -166,8 +166,10 @@ User 1 ──< Like            （点赞关系，阶段 2）
 | POST | /api/users/:id/follow | 是 | 关注/取关 | 2 |
 | GET | /api/users/:id/following | 否 | 关注列表 | 2 |
 | GET | /api/users/:id/followers | 否 | 粉丝列表 | 2 |
-| POST | /api/articles/:id/favorite | 是 | 收藏/取消收藏 | 2 |
-| GET | /api/users/me/favorites | 是 | 我的收藏 | 2 |
+| POST | /api/articles/:id/favorite | 是 | 收藏（幂等） | 2 ✅ |
+| DELETE | /api/articles/:id/favorite | 是 | 取消收藏（幂等） | 2 ✅ |
+| GET | /api/articles/:id/favorite | 是 | 查询收藏状态 | 2 ✅ |
+| GET | /api/users/me/favorites | 是 | 我的收藏 | 2 ✅ |
 | GET | /api/exchange-rates | 否 | 汇率列表 | 3 |
 | GET | /api/exchange-rates/convert | 否 | 货币换算 | 3 |
 
@@ -446,6 +448,86 @@ comments 表
 
 > 第 3 条防的是客户端伪造 `parent_id` 跨文章挂载——否则回复会挂到另一篇文章的评论下，在本文章列表中永久不可见。
 
+### 5.7 收藏接口（阶段 2）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| POST | /api/articles/:id/favorite | 收藏（幂等） |
+| DELETE | /api/articles/:id/favorite | 取消收藏（幂等） |
+| GET | /api/articles/:id/favorite | 查询是否已收藏 |
+| GET | /api/users/me/favorites | 我的收藏列表（分页） |
+
+**响应**
+
+```json
+// 收藏/取消/状态
+{"code":0,"message":"success","data":{"favorited":true}}
+
+// 我的收藏列表
+{
+  "code": 0, "message": "success",
+  "data": {
+    "list": [{
+      "id": 3, "title": "article three", "preview": "", "likes": 0,
+      "tags": [], "author_name": "alice",
+      "created_at": "2026-11-15T22:46:35.193+08:00",
+      "favorited_at": "2026-11-16T11:52:51.371+08:00"
+    }],
+    "total": 1, "page": 1, "page_size": 10
+  }
+}
+```
+
+**favorites 表结构**
+
+| 字段 | 类型 | 约束 | 说明 |
+|------|------|------|------|
+| id | bigint unsigned | PK, auto | 主键 |
+| user_id | bigint unsigned | 联合唯一索引 priority:1 | 收藏者 |
+| article_id | bigint unsigned | 联合唯一索引 priority:2, index | 被收藏文章 |
+| created_at | datetime(3) | index | 收藏时间（也是列表排序依据） |
+
+**与点赞模块的设计对照**
+
+| 维度 | 点赞 | 收藏 |
+|------|------|------|
+| 公开展示计数 | ✅ 文章上显示 | ❌ 不显示 |
+| Redis 缓存 | ✅ 有 | ❌ **无** |
+| 冗余计数字段 | ✅ `articles.likes` | ❌ 无 |
+| 访问模式 | 高频读 | 低频 |
+
+> **收藏为什么不用缓存**：收藏数不公开展示，唯一查询是「我的收藏列表」——低频且必须 JOIN 文章表拿详情。加缓存只有复杂度没有收益。判断依据是**访问模式**，不是「用了 Redis 显得高级」。
+
+**列表查询的三个要点**
+
+```sql
+SELECT articles.*, favorites.created_at AS favorited_at
+FROM favorites
+JOIN articles ON articles.id = favorites.article_id AND articles.deleted_at IS NULL
+WHERE favorites.user_id = ?
+ORDER BY favorites.created_at DESC
+LIMIT 10 OFFSET 0
+```
+
+1. **JOIN 一次查完**：分页、排序、关联在同一条 SQL 语义内。两步查询（先查 ID 再查文章）无法正确分页。
+2. **按 `favorites.created_at` 排序**：用户想看「最近收藏的」而非「最近发布的」。
+3. **JOIN 带 `articles.deleted_at IS NULL`**：文章软删除后从列表消失，但收藏记录保留（文章恢复后关系自动恢复）。
+
+**`Scan` 后需手动补关联**
+
+GORM 的 `Preload` 只对 `Find`/`First` 生效，对 `Scan` **无效**。所以收藏列表分两步：
+
+```
+1. JOIN 查出一页文章（含 favorited_at）
+2. WHERE id IN (?) 批量补标签与作者（Find + Preload，这次生效）
+```
+
+> **注意**：`IN` 查询不保证返回顺序，必须用 map 按 ID 索引后还原原始顺序，否则「按收藏时间倒序」失效。
+
+**路径用 `me` 而非 `:id`**
+
+`GET /api/users/me/favorites` 而不是 `/users/:id/favorites`：`me` 由服务端从 token 解析，客户端无从指定查谁，**从设计上消除越权面**，比依赖 `id == 当前用户` 的校验更可靠（校验会漏写，结构不会）。
+
 ## 6. 错误码规范
 
 | code | HTTP | 含义 |
@@ -492,10 +574,10 @@ comments 表
 |----|------|------|
 | model | `models/user.go`、`article.go`、`tag.go`、`exchange_rate.go` | 只有 gorm 标签，显式声明类型 |
 | dto | `dto/response.go`、`code.go`、`auth.go`、`article.go` | API 形状 + binding 校验 + 错误码常量 |
-| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`comment_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
-| service | `services/auth_service.go`、`article_service.go`、`like_service.go`、`comment_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
+| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`comment_repo.go`、`favorite_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
+| service | `services/auth_service.go`、`article_service.go`、`like_service.go`、`comment_service.go`、`favorite_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
 | service | `services/auth_service.go`、`article_service.go`、`like_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
-| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`comment_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
+| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`comment_controller.go`、`favorite_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
 | middleware | `middleware/auth_middlewares.go` | JWT 校验，写 `username` 到 context |
 | router | `router/router.go` | **唯一依赖装配点**：repo → service → controller |
 
@@ -508,6 +590,6 @@ comments 表
 | Group | 中间件 | 路由 |
 |-------|--------|------|
 | `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /articles/:id/comments`、`GET /exchangeRates` |
-| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /articles/:id/comments`、`DELETE /comments/:id`、`POST /exchangeRates` |
+| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /articles/:id/comments`、`DELETE /comments/:id`、`POST/DELETE/GET /articles/:id/favorite`、`GET /users/me/favorites`、`POST /exchangeRates` |
 
 验证方法：启动日志里公开路由显示 `(3 handlers)`，鉴权路由显示 `(4 handlers)`——多出的那个就是 `AuthMiddleware`。

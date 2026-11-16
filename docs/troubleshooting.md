@@ -856,6 +856,200 @@ if !utf8.ValidString(req.Content) {
 - 库的「宽容」行为是双刃剑：开发时方便，生产时掩盖问题。关键路径上应显式校验。
 - Windows 下的编码问题很常见，跨平台项目应统一用 UTF-8 文件或 API 工具（Postman/Insomnia）测试。
 
+---
+
+## 24. GORM 的 Preload 对 Scan 无效
+
+**现象（实现收藏列表时发现）**
+收藏列表需要「按收藏时间倒序」返回文章，所以 SQL 必须 JOIN `favorites` 和 `articles`，并带出 `favorites.created_at AS favorited_at`。用 `Table` + `Scan` 实现后，返回的文章**没有标签和作者**：
+
+```json
+{"id":2,"title":"like test","tags":[],"author_name":""}
+```
+
+**根因**
+GORM 的 `Preload` 只在 `Find` / `First` / `Take` 这类「模型查询」方法上生效，对 `Scan`（原始结果映射）**完全无效**。
+
+```go
+// ✅ Preload 生效
+db.Preload("Tags").Find(&articles)
+
+// ❌ Preload 被忽略，Tags 永远是空
+db.Table("favorites").Select("articles.*, favorites.created_at AS favorited_at").
+    Preload("Tags").Scan(&rows)
+```
+
+原因：`Scan` 的设计目标是「把任意 SQL 结果映射到任意结构体」，GORM 不认为你查的是模型，所以不走关联加载流程。
+
+**解决**
+分两步：先 JOIN 拿到文章 ID 与收藏时间，再用 `id IN ?` 批量补关联。
+
+```go
+// 1. JOIN 查出一页文章（含 favorited_at）
+articles, favoritedAt, total, _ := repo.ListByUser(userID, offset, limit)
+
+// 2. 批量补标签与作者（Find + Preload，这次生效）
+fullArticles, _ := articleRepo.FindByIDs(ids)
+```
+
+**注意：`WHERE id IN (?)` 不保证返回顺序**
+MySQL 可能按主键顺序返回，也可能按索引扫描顺序。必须用 map 还原原始顺序：
+
+```go
+byID := make(map[uint]models.Article, len(fullArticles))
+for _, a := range fullArticles { byID[a.ID] = a }
+
+for i := range articles {
+    full := byID[articles[i].ID]   // 按原始顺序取
+    list = append(list, ...)
+}
+```
+
+直接按下标对应会导致「按收藏时间倒序」这个核心语义失效。
+
+**教训**
+- 需要 JOIN 派生字段（如「收藏时间」）时，`Scan` 是必要的，但要接受「Preload 失效」的代价，手动补关联查询。
+- **`IN` 查询的返回顺序不可依赖**，这是 SQL 的标准行为（没有 `ORDER BY` 就没有顺序保证）。任何「按 ID 批量查再按原顺序组装」的场景都要用 map。
+- 两步查询的总次数是固定的（2 次），不会因为数据量增长而变成 N+1。
+
+---
+
+## 25. 「我的收藏」为什么用 `/users/me` 而不是 `/users/:id`
+
+**现象（路径设计决策）**
+收藏列表的路径有两种选择：
+
+```
+GET /api/users/:id/favorites
+GET /api/users/me/favorites
+```
+
+**根因分析**
+`:id` 是**客户端可控**的输入。用 `:id` 就必须额外校验：
+
+```go
+// ❌ 每个 handler 都要记得校验
+func List(ctx *gin.Context) {
+    id := ctx.Param("id")
+    currentUserID := getCurrentUserID(ctx)
+    if id != currentUserID {
+        return 403
+    }
+    // ...
+}
+```
+
+漏掉这个校验就是**越权**（IDOR，见 #12）——任何人改一下 URL 就能看别人的收藏。而收藏是私人数据，暴露它等于泄露用户兴趣偏好。
+
+用 `me` 则从根本上消除这个面：
+
+```go
+// ✅ 客户端无从干预
+func List(ctx *gin.Context) {
+    username := ctx.GetString("username")   // 只能查自己
+}
+```
+
+**解决**
+用 `/users/me/favorites`。服务端从 token 里取身份，客户端**没有机会**指定查谁。
+
+**这是「从设计上消除错误」而非「靠校验防止错误」的思路**。校验可能被遗漏、被后人改坏；而路径设计让越权在结构上不可能发生。
+
+**同类做法**
+- GitHub：`/user/repos`、`/user/starred`
+- Twitter：`/1.1/account/settings`
+- 几乎所有需要「当前用户」的 API
+
+**教训**
+- **能用结构消除的风险，不要用校验去防**。校验是运行时检查，会被漏写；结构是编译期/设计期的保证。
+- 设计 API 时问自己：「这个参数如果被恶意填写，会造成什么后果？」如果答案是「能访问别人的数据」，考虑能否把它从 URL 里去掉。
+- 注意 `/users/me` 与 `/users/:id` 的路由冲突：Gin 里静态段优先于参数段，`me` 会正确匹配。但如果将来加 `GET /users/:id`，要确认 `me` 不被当成 ID 解析。
+
+---
+
+## 26. 软删除的文章如何处理已存在的关联记录
+
+**现象（设计决策）**
+文章被作者删除后，别人对它的收藏/点赞记录还在数据库里。这些记录该怎么处理？
+
+**三种方案**
+
+| 方案 | 做法 | 问题 |
+|------|------|------|
+| 级联删除 | 删文章时同时删掉所有收藏/点赞 | 文章恢复后关联关系永久丢失 |
+| 保留 + 查询时过滤 | JOIN 条件带 `articles.deleted_at IS NULL` | 无（本项目采用） |
+| 不处理 | 关联记录照常返回 | 用户看到点进去 404 的死链接 |
+
+**本项目的选择：保留记录 + 查询时过滤**
+
+```go
+r.db.Table("favorites").
+    Joins("JOIN articles ON articles.id = favorites.article_id AND articles.deleted_at IS NULL").
+    Where("favorites.user_id = ?", userID)
+```
+
+实测验证：
+- 文章 3 被软删除后，`favorites` 表里 `(user_id=1, article_id=3)` 的记录**仍然存在**
+- 收藏列表里**不再显示**文章 3
+
+**为什么保留记录**
+软删除的语义是「暂时隐藏，可能恢复」。如果级联删除收藏记录，文章一旦恢复，用户之前收藏的关系就永久丢失了——用户会困惑「我明明收藏过」。
+
+**为什么在 JOIN 里过滤而不是在 WHERE 里**
+```sql
+-- ON 里：关联条件的一部分
+JOIN articles ON articles.id = favorites.article_id AND articles.deleted_at IS NULL
+
+-- WHERE 里：过滤条件
+WHERE favorites.user_id = ? AND articles.deleted_at IS NULL
+```
+对 INNER JOIN 来说两者等价，但写在 `ON` 里语义更清晰：这是「我要关联到一篇未删除的文章」，而不是「关联完再筛掉」。将来若改成 LEFT JOIN，行为差异就体现出来了——`ON` 条件保留左表行，`WHERE` 条件会过滤掉。
+
+**教训**
+- 软删除的关联数据要区分「删除关系」和「隐藏关系」。多数场景应该隐藏而非删除。
+- **JOIN 的 `ON` 与 `WHERE` 在 INNER JOIN 下等价，但在 LEFT JOIN 下语义完全不同**。写 JOIN 时想清楚「这个条件是关联条件还是过滤条件」。
+- 设计软删除时，要同时想清楚所有引用它的地方怎么处理——这是软删除的主要成本。
+
+**现象**
+用 `curl -d '{"content":"中文"}'` 提交评论，数据库里存的是 `EFBFBD`（U+FFFD 替换字符）。
+
+**根因**
+Git Bash 在中文 Windows 下按 GBK 处理命令行字符串 → curl 发出 GBK 字节 → 服务端按 UTF-8 解析失败 → **Go 的 `encoding/json` 把非法字节静默替换为 U+FFFD，不返回错误** → 存入数据库的就是替换字符。
+
+**关键点**：接口返回 200，没有任何报错，问题被完全掩盖。
+
+**解决**
+测试时把请求体写入 UTF-8 文件：
+
+```bash
+curl -X POST http://localhost:3000/api/articles/2/comments \
+  -H "Content-Type: application/json; charset=utf-8" \
+  --data-binary @body.json
+```
+
+**排查方法**
+```sql
+SELECT HEX(content), CHAR_LENGTH(content), LENGTH(content) FROM comments;
+```
+
+- `EFBFBD` 出现 → 数据已经是替换字符，损坏发生在入库前
+- `CHAR_LENGTH` 是字符数，`LENGTH` 是字节数，UTF-8 中文应为 3 倍关系
+
+**生产环境的隐患**
+Go 的 `encoding/json` 对非法 UTF-8 是**宽容**的（替换而非报错）。这意味着客户端传脏数据时服务端**不会收到任何错误**，脏数据静默入库。
+
+如果需要严格校验：
+```go
+if !utf8.ValidString(req.Content) {
+    return nil, ErrInvalidEncoding
+}
+```
+
+**教训**
+- **区分「测试环境问题」和「代码问题」**。遇到乱码先查数据真实字节，再判断责任方。
+- 库的「宽容」行为是双刃剑：开发时方便，生产时掩盖问题。关键路径上应显式校验。
+- Windows 下的编码问题很常见，跨平台项目应统一用 UTF-8 文件或 API 工具（Postman/Insomnia）测试。
+
 **现象（易踩坑）**
 缓存未命中时，`client.Get(key).Result()` 返回一个 error。新手容易把它当故障处理，导致缓存未命中直接返回 500。
 
