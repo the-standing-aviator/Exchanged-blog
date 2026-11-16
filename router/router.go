@@ -23,18 +23,21 @@ func SetupRouter() *gin.Engine {
 	likeRepo := repositories.NewLikeRepository(global.Db)
 	commentRepo := repositories.NewCommentRepository(global.Db)
 	favoriteRepo := repositories.NewFavoriteRepository(global.Db)
+	followRepo := repositories.NewFollowRepository(global.Db)
 
 	authService := controllers.NewAuthServiceFromConfig(userRepo)
 	articleService := services.NewArticleService(articleRepo, tagRepo, userRepo)
 	likeService := services.NewLikeService(likeRepo, userRepo, global.RedisDB)
 	commentService := services.NewCommentService(commentRepo, articleRepo, userRepo)
 	favoriteService := services.NewFavoriteService(favoriteRepo, articleRepo, userRepo)
+	followService := services.NewFollowService(followRepo, userRepo)
 
 	authController := controllers.NewAuthController(authService)
 	articleController := controllers.NewArticleController(articleService)
 	likeController := controllers.NewLikeController(likeService)
 	commentController := controllers.NewCommentController(commentService)
 	favoriteController := controllers.NewFavoriteController(favoriteService)
+	followController := controllers.NewFollowController(followService)
 
 	// ---- 公开路由 ----
 	api := r.Group("/api")
@@ -51,6 +54,14 @@ func SetupRouter() *gin.Engine {
 
 		// 评论列表公开：游客也应能阅读讨论
 		api.GET("/articles/:id/comments", commentController.List)
+
+		// 关注/粉丝列表公开：社交产品的核心就是让人看到连接关系
+		api.GET("/users/:id/following", followController.Following)
+		api.GET("/users/:id/followers", followController.Followers)
+
+		// 用户主页：公开，但登录后额外返回 is_following
+		// 用 OptionalAuth 而非 AuthMiddleware：token 过期时仍能浏览，不被 401 挡住
+		api.GET("/users/:id", middleware.OptionalAuthMiddleware(), followController.Profile)
 
 		api.GET("/exchangeRates", controllers.GetExchangeRates)
 	}
@@ -82,6 +93,10 @@ func SetupRouter() *gin.Engine {
 		authed.GET("/articles/:id/favorite", favoriteController.Status)
 		// 用 me 而非 :id：服务端自己决定查谁，从路径上消除越权面
 		authed.GET("/users/me/favorites", favoriteController.List)
+
+		// 关注/取关需登录（必须有「我」这个主体）
+		authed.POST("/users/:id/follow", followController.Follow)
+		authed.DELETE("/users/:id/follow", followController.Unfollow)
 
 		authed.POST("/exchangeRates", controllers.CreateExchangeRate)
 	}

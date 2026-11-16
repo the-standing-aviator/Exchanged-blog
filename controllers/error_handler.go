@@ -34,6 +34,14 @@ func respondError(ctx *gin.Context, err error) {
 		// 属于「请求参数不合法」而不是「资源不存在」。
 		ctx.JSON(http.StatusBadRequest, dto.Fail(dto.CodeBadRequest, "父评论不属于该文章"))
 
+	case errors.Is(err, services.ErrUserNotFound):
+		ctx.JSON(http.StatusNotFound, dto.Fail(dto.CodeNotFound, "用户不存在"))
+
+	case errors.Is(err, services.ErrCannotFollowSelf):
+		// 用 400 而非 403：这不是权限问题，是请求本身不合法
+		// （就像「不能给自己的文章点赞」一样，属于业务规则约束）。
+		ctx.JSON(http.StatusBadRequest, dto.Fail(dto.CodeBadRequest, "不能关注自己"))
+
 	case errors.Is(err, services.ErrForbidden):
 		ctx.JSON(http.StatusForbidden, dto.Fail(dto.CodeForbidden, "无权操作该资源"))
 
