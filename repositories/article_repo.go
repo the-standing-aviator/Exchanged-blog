@@ -13,6 +13,9 @@ type ArticleRepository interface {
 	// CreateWithTags 在同一事务内创建文章并关联标签，保证两者要么都成功、要么都失败。
 	CreateWithTags(article *models.Article, tags []models.Tag) error
 	FindByID(id uint) (*models.Article, error)
+	// FindByIDs 批量查文章并预加载标签与作者。
+	// 用于收藏列表等「先按关联表拿到一批 ID，再取文章完整信息」的场景。
+	FindByIDs(ids []uint) ([]models.Article, error)
 	List(query dto.ArticleListQuery) ([]models.Article, int64, error)
 	// UpdateWithTags 在同一事务内更新文章字段并替换标签关联。
 	UpdateWithTags(article *models.Article, tags []models.Tag) error
@@ -52,6 +55,21 @@ func (r *articleRepository) FindByID(id uint) (*models.Article, error) {
 		return nil, err
 	}
 	return &article, nil
+}
+
+// FindByIDs 批量查文章并预加载标签与作者。
+// Preload 会为整批 ID 发 2 条额外 SQL（WHERE article_id IN ?），不是 N+1。
+func (r *articleRepository) FindByIDs(ids []uint) ([]models.Article, error) {
+	if len(ids) == 0 {
+		return []models.Article{}, nil
+	}
+	var articles []models.Article
+	if err := r.db.Preload("Tags").Preload("Author").
+		Where("id IN ?", ids).
+		Find(&articles).Error; err != nil {
+		return nil, err
+	}
+	return articles, nil
 }
 
 // List 分页查询文章，支持关键词搜索与标签筛选，返回列表与总数。

@@ -197,17 +197,6 @@ func (s *articleService) toResponse(article *models.Article, authorName string) 
 }
 
 func (s *articleService) toSummary(article *models.Article) dto.ArticleSummary {
-	tags := make([]string, 0, len(article.Tags))
-	for _, tag := range article.Tags {
-		tags = append(tags, tag.Name)
-	}
-	return dto.ArticleSummary{
-		ID:         article.ID,
-		Title:      article.Title,
-		Preview:    article.Preview,
-		Likes:      article.Likes,
-		Tags:       tags,
-		AuthorName: article.Author.Username,
-		CreatedAt:  article.CreatedAt,
-	}
+	// 复用包级函数：收藏服务也用同一套转换，避免两处逻辑分叉
+	return toArticleSummary(article)
 }
