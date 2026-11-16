@@ -22,16 +22,19 @@ func SetupRouter() *gin.Engine {
 	tagRepo := repositories.NewTagRepository(global.Db)
 	likeRepo := repositories.NewLikeRepository(global.Db)
 	commentRepo := repositories.NewCommentRepository(global.Db)
+	favoriteRepo := repositories.NewFavoriteRepository(global.Db)
 
 	authService := controllers.NewAuthServiceFromConfig(userRepo)
 	articleService := services.NewArticleService(articleRepo, tagRepo, userRepo)
 	likeService := services.NewLikeService(likeRepo, userRepo, global.RedisDB)
 	commentService := services.NewCommentService(commentRepo, articleRepo, userRepo)
+	favoriteService := services.NewFavoriteService(favoriteRepo, articleRepo, userRepo)
 
 	authController := controllers.NewAuthController(authService)
 	articleController := controllers.NewArticleController(articleService)
 	likeController := controllers.NewLikeController(likeService)
 	commentController := controllers.NewCommentController(commentService)
+	favoriteController := controllers.NewFavoriteController(favoriteService)
 
 	// ---- 公开路由 ----
 	api := r.Group("/api")
@@ -72,6 +75,13 @@ func SetupRouter() *gin.Engine {
 		// 评论：发表与删除需登录，列表公开（见上）
 		authed.POST("/articles/:id/comments", commentController.Create)
 		authed.DELETE("/comments/:id", commentController.Delete)
+
+		// 收藏：全部需登录（收藏是私人数据）
+		authed.POST("/articles/:id/favorite", favoriteController.Favorite)
+		authed.DELETE("/articles/:id/favorite", favoriteController.Unfavorite)
+		authed.GET("/articles/:id/favorite", favoriteController.Status)
+		// 用 me 而非 :id：服务端自己决定查谁，从路径上消除越权面
+		authed.GET("/users/me/favorites", favoriteController.List)
 
 		authed.POST("/exchangeRates", controllers.CreateExchangeRate)
 	}
