@@ -110,15 +110,7 @@ func (s *commentService) Create(username string, articleID uint, req dto.CreateC
 //  3. 用 parent_id IN (?) 批量查这一页的所有回复
 func (s *commentService) List(articleID uint, query dto.CommentListQuery) (*dto.CommentListResponse, error) {
 	// 归一化分页参数（与文章列表保持一致的策略）
-	if query.Page < 1 {
-		query.Page = defaultPage
-	}
-	if query.PageSize < 1 {
-		query.PageSize = defaultPageSize
-	}
-	if query.PageSize > maxPageSize {
-		query.PageSize = maxPageSize
-	}
+	query.Page, query.PageSize = normalizePaging(query.Page, query.PageSize)
 
 	offset := (query.Page - 1) * query.PageSize
 	topLevel, total, err := s.commentRepo.ListTopLevel(articleID, offset, query.PageSize)

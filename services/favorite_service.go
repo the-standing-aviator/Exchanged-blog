@@ -108,15 +108,7 @@ func (s *favoriteService) List(username string, query dto.FavoriteListQuery) (*d
 	}
 
 	// 归一化分页参数
-	if query.Page < 1 {
-		query.Page = defaultPage
-	}
-	if query.PageSize < 1 {
-		query.PageSize = defaultPageSize
-	}
-	if query.PageSize > maxPageSize {
-		query.PageSize = maxPageSize
-	}
+	query.Page, query.PageSize = normalizePaging(query.Page, query.PageSize)
 
 	offset := (query.Page - 1) * query.PageSize
 	articles, favoritedAt, total, err := s.favoriteRepo.ListByUser(user.ID, offset, query.PageSize)

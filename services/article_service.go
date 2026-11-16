@@ -88,15 +88,7 @@ func (s *articleService) GetByID(id uint) (*dto.ArticleResponse, error) {
 
 func (s *articleService) List(query dto.ArticleListQuery) (*dto.ArticleListResponse, error) {
 	// 归一化分页参数：未传给默认值，超上限则截断，防止 page_size=1000000 打爆数据库
-	if query.Page < 1 {
-		query.Page = defaultPage
-	}
-	if query.PageSize < 1 {
-		query.PageSize = defaultPageSize
-	}
-	if query.PageSize > maxPageSize {
-		query.PageSize = maxPageSize
-	}
+	query.Page, query.PageSize = normalizePaging(query.Page, query.PageSize)
 
 	articles, total, err := s.articleRepo.List(query)
 	if err != nil {
