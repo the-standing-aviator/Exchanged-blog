@@ -47,6 +47,7 @@ func initDB() {
 		&models.Tag{},
 		&models.Like{},
 		&models.Comment{},
+		&models.Favorite{},
 		&models.ExchangeRate{},
 	); err != nil {
 		log.Fatalf("Failed to migrate database, got error: %v", err)
