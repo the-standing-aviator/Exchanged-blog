@@ -2,10 +2,12 @@ package router
 
 import (
 	"exchangeapp/controllers"
+	"exchangeapp/fetcher"
 	"exchangeapp/global"
 	"exchangeapp/middleware"
 	"exchangeapp/repositories"
 	"exchangeapp/services"
+	"time"
 
 	"github.com/gin-gonic/gin"
 )
@@ -24,6 +26,7 @@ func SetupRouter() *gin.Engine {
 	commentRepo := repositories.NewCommentRepository(global.Db)
 	favoriteRepo := repositories.NewFavoriteRepository(global.Db)
 	followRepo := repositories.NewFollowRepository(global.Db)
+	rateRepo := repositories.NewExchangeRateRepository(global.Db)
 
 	authService := controllers.NewAuthServiceFromConfig(userRepo)
 	articleService := services.NewArticleService(articleRepo, tagRepo, userRepo)
@@ -31,6 +34,7 @@ func SetupRouter() *gin.Engine {
 	commentService := services.NewCommentService(commentRepo, articleRepo, userRepo)
 	favoriteService := services.NewFavoriteService(favoriteRepo, articleRepo, userRepo)
 	followService := services.NewFollowService(followRepo, userRepo)
+	rateService := services.NewExchangeRateService(rateRepo, global.RedisDB)
 
 	authController := controllers.NewAuthController(authService)
 	articleController := controllers.NewArticleController(articleService)
@@ -38,6 +42,12 @@ func SetupRouter() *gin.Engine {
 	commentController := controllers.NewCommentController(commentService)
 	favoriteController := controllers.NewFavoriteController(favoriteService)
 	followController := controllers.NewFollowController(followService)
+	rateController := controllers.NewExchangeRateController(rateService)
+
+	// 启动汇率定时拉取任务。
+	// 放在路由装配之后、路由注册之前——任务本身是异步的，
+	// 不会阻塞服务启动。
+	fetcher.NewRateFetcher(rateRepo, time.Hour).Start()
 
 	// ---- 公开路由 ----
 	api := r.Group("/api")
@@ -63,7 +73,10 @@ func SetupRouter() *gin.Engine {
 		// 用 OptionalAuth 而非 AuthMiddleware：token 过期时仍能浏览，不被 401 挡住
 		api.GET("/users/:id", middleware.OptionalAuthMiddleware(), followController.Profile)
 
-		api.GET("/exchangeRates", controllers.GetExchangeRates)
+		// 汇率：查询与换算公开，游客可用
+		// 路径用短横线（kebab-case），符合 REST 惯例，与 /articles、/users 风格一致
+		api.GET("/exchange-rates", rateController.List)
+		api.GET("/exchange-rates/convert", rateController.Convert)
 	}
 
 	// ---- 需要登录的路由 ----
@@ -98,7 +111,8 @@ func SetupRouter() *gin.Engine {
 		authed.POST("/users/:id/follow", followController.Follow)
 		authed.DELETE("/users/:id/follow", followController.Unfollow)
 
-		authed.POST("/exchangeRates", controllers.CreateExchangeRate)
+		// 汇率录入需登录；定时任务已自动拉取，此接口用于手工补录兜底
+		authed.POST("/exchange-rates", rateController.Create)
 	}
 
 	return r
