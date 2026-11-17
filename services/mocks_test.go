@@ -256,6 +256,9 @@ func (m *mockLikeRepo) CountByArticle(articleID uint) (int64, error) {
 type mockCommentRepo struct {
 	comments map[uint]*models.Comment
 	nextID   uint
+	// users 用于填充评论的 Author 关联，模拟真实实现的 Preload("Author")。
+	// 不填的话 toResponse 拿不到作者名，测试无法验证占位渲染所需的字段。
+	users map[uint]*models.User
 
 	createCalls int
 	deleteCalls int
@@ -264,8 +267,23 @@ type mockCommentRepo struct {
 func newMockCommentRepo() *mockCommentRepo {
 	return &mockCommentRepo{
 		comments: make(map[uint]*models.Comment),
+		users:    make(map[uint]*models.User),
 		nextID:   1,
 	}
+}
+
+// setUsers 注入用户表，供填充 Author 关联。
+func (m *mockCommentRepo) setUsers(users *mockUserRepo) *mockCommentRepo {
+	m.users = users.byID
+	return m
+}
+
+// withAuthor 填充评论的 Author 字段，模拟 Preload。
+func (m *mockCommentRepo) withAuthor(comment *models.Comment) *models.Comment {
+	if user, ok := m.users[comment.UserID]; ok {
+		comment.Author = *user
+	}
+	return comment
 }
 
 func (m *mockCommentRepo) seed(comment *models.Comment) *models.Comment {
@@ -288,6 +306,8 @@ func (m *mockCommentRepo) Create(comment *models.Comment) error {
 	return nil
 }
 
+// FindByID 模拟真实实现的 Unscoped 语义：已删除的也能查到。
+// 这是删除幂等的前提——重复删除时要能识别「已删除」状态。
 func (m *mockCommentRepo) FindByID(id uint) (*models.Comment, error) {
 	if comment, ok := m.comments[id]; ok {
 		return comment, nil
@@ -295,14 +315,27 @@ func (m *mockCommentRepo) FindByID(id uint) (*models.Comment, error) {
 	return nil, repositories.ErrNotFound
 }
 
+// ListTopLevel 模拟真实实现的「双作用域」行为：
+//   - 列表用 Unscoped：已删除的评论也返回（作为占位）
+//   - 计数用默认作用域：已删除的不计入 total
+//
+// 这个差异是真实设计的一部分，mock 必须如实模拟，
+// 否则测试无法验证「total 不含已删除」这条规则。
 func (m *mockCommentRepo) ListTopLevel(articleID uint, offset, limit int) ([]models.Comment, int64, error) {
 	result := make([]models.Comment, 0)
+	var total int64
 	for _, comment := range m.comments {
-		if comment.ArticleID == articleID && comment.ParentID == nil {
-			result = append(result, *comment)
+		if comment.ArticleID != articleID || comment.ParentID != nil {
+			continue
+		}
+		// 列表包含已删除的（Unscoped 语义），并填充作者（Preload 语义）
+		result = append(result, *m.withAuthor(comment))
+		// 计数排除已删除的（默认作用域语义）
+		if !comment.DeletedAt.Valid {
+			total++
 		}
 	}
-	return result, int64(len(result)), nil
+	return result, total, nil
 }
 
 func (m *mockCommentRepo) ListReplies(parentIDs []uint) ([]models.Comment, error) {
@@ -317,7 +350,7 @@ func (m *mockCommentRepo) ListReplies(parentIDs []uint) ([]models.Comment, error
 			continue
 		}
 		if _, ok := wanted[*comment.ParentID]; ok {
-			result = append(result, *comment)
+			result = append(result, *m.withAuthor(comment))
 		}
 	}
 	return result, nil
