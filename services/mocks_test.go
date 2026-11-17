@@ -25,6 +25,10 @@ type mockUserRepo struct {
 	// byID 用 ID 索引，供 FindByID 使用
 	byID map[uint]*models.User
 
+	// forceDuplicateOnCreate 让 Create 总是返回 ErrDuplicateKey，
+	// 用于模拟「查重通过但插入时撞唯一索引」的并发竞态。
+	forceDuplicateOnCreate bool
+
 	createCalls        int
 	findByUsernameCall int
 	findByIDCalls      int
@@ -48,6 +52,9 @@ func (m *mockUserRepo) seed(id uint, username string) *models.User {
 
 func (m *mockUserRepo) Create(user *models.User) error {
 	m.createCalls++
+	if m.forceDuplicateOnCreate {
+		return repositories.ErrDuplicateKey
+	}
 	if _, ok := m.users[user.Username]; ok {
 		return repositories.ErrDuplicateKey
 	}
