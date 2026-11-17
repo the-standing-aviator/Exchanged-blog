@@ -1,44 +1,69 @@
 package controllers
 
 import (
-	"errors"
-	"exchangeapp/global"
-	"exchangeapp/models"
+	"exchangeapp/dto"
+	"exchangeapp/services"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
-func CreateExchangeRate(ctx *gin.Context) {
-	var exchangeRate models.ExchangeRate
-
-	if err := ctx.ShouldBindJSON(&exchangeRate); err != nil {
-		ctx.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
-
-	exchangeRate.Date = time.Now()
-	if err := global.Db.Create(&exchangeRate).Error; err != nil {
-		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	ctx.JSON(http.StatusOK, exchangeRate)
+// ExchangeRateController 汇率接口。
+type ExchangeRateController struct {
+	rateService services.ExchangeRateService
 }
 
-func GetExchangeRates(ctx *gin.Context) { //获取汇率
-	var exchangeRates []models.ExchangeRate
+func NewExchangeRateController(rateService services.ExchangeRateService) *ExchangeRateController {
+	return &ExchangeRateController{rateService: rateService}
+}
 
-	if err := global.Db.Find(&exchangeRates).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			ctx.JSON(http.StatusNotFound, gin.H{"error": err.Error()})
-		} else {
-			ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		}
+// Create POST /api/exchange-rates（需登录）
+func (c *ExchangeRateController) Create(ctx *gin.Context) {
+	var req dto.CreateExchangeRateRequest
+	if err := ctx.ShouldBindJSON(&req); err != nil {
+		respondBindError(ctx, err)
 		return
 	}
 
-	ctx.JSON(http.StatusOK, exchangeRates)
+	resp, err := c.rateService.Create(req)
+	if err != nil {
+		respondError(ctx, err)
+		return
+	}
+
+	ctx.JSON(http.StatusCreated, dto.OK(resp))
+}
+
+// List GET /api/exchange-rates（公开）
+func (c *ExchangeRateController) List(ctx *gin.Context) {
+	var query dto.ExchangeRateListQuery
+	if err := ctx.ShouldBindQuery(&query); err != nil {
+		respondBindError(ctx, err)
+		return
+	}
+
+	resp, err := c.rateService.List(query)
+	if err != nil {
+		respondError(ctx, err)
+		return
+	}
+
+	ctx.JSON(http.StatusOK, dto.OK(resp))
+}
+
+// Convert GET /api/exchange-rates/convert（公开）
+func (c *ExchangeRateController) Convert(ctx *gin.Context) {
+	var query dto.ConvertQuery
+	if err := ctx.ShouldBindQuery(&query); err != nil {
+		respondBindError(ctx, err)
+		return
+	}
+
+	resp, err := c.rateService.Convert(query)
+	if err != nil {
+		respondError(ctx, err)
+		return
+	}
+
+	ctx.JSON(http.StatusOK, dto.OK(resp))
 }

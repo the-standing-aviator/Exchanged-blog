@@ -42,6 +42,18 @@ func respondError(ctx *gin.Context, err error) {
 		// （就像「不能给自己的文章点赞」一样，属于业务规则约束）。
 		ctx.JSON(http.StatusBadRequest, dto.Fail(dto.CodeBadRequest, "不能关注自己"))
 
+	case errors.Is(err, services.ErrRateNotFound):
+		ctx.JSON(http.StatusNotFound, dto.Fail(dto.CodeNotFound, "该币种对的汇率不存在"))
+
+	case errors.Is(err, services.ErrInvalidAmount):
+		ctx.JSON(http.StatusBadRequest, dto.Fail(dto.CodeBadRequest, "金额格式非法或为负数"))
+
+	case errors.Is(err, services.ErrInvalidRate):
+		ctx.JSON(http.StatusBadRequest, dto.Fail(dto.CodeBadRequest, "汇率格式非法或必须为正数"))
+
+	case errors.Is(err, services.ErrSameCurrency):
+		ctx.JSON(http.StatusBadRequest, dto.Fail(dto.CodeBadRequest, "源币种与目标币种不能相同"))
+
 	case errors.Is(err, services.ErrForbidden):
 		ctx.JSON(http.StatusForbidden, dto.Fail(dto.CodeForbidden, "无权操作该资源"))
 
