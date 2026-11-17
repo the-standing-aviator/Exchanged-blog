@@ -198,9 +198,10 @@ type mockLikeRepo struct {
 	// likes 以 "userID:articleID" 为键
 	likes map[string]*models.Like
 
-	createCalls int
-	deleteCalls int
-	counts      map[uint]int64
+	createCalls   int
+	deleteCalls   int
+	getCountCalls int
+	counts        map[uint]int64
 }
 
 func newMockLikeRepo() *mockLikeRepo {
@@ -242,6 +243,7 @@ func (m *mockLikeRepo) Exists(userID, articleID uint) (bool, error) {
 }
 
 func (m *mockLikeRepo) GetCount(articleID uint) (int64, error) {
+	m.getCountCalls++
 	return m.counts[articleID], nil
 }
 
