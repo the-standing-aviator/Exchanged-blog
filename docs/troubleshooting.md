@@ -1398,3 +1398,262 @@ curl -X POST http://localhost:3000/api/articles \
 - **区分「测试环境问题」和「代码问题」**。先查数据落库后的真实字节（`HEX()` + `CHAR_LENGTH()` + `LENGTH()`），再判断是谁的问题，不要一看到乱码就改代码。
 - `CHAR_LENGTH` 返回字符数、`LENGTH` 返回字节数，两者比值可以判断编码（UTF-8 中文 3 字节/字）。
 - Go 的 `encoding/json` 对非法 UTF-8 静默替换，这个行为在生产环境意味着**客户端传脏数据时你不会收到任何错误**。如果需要严格校验，要用 `utf8.Valid()` 自行检查。
+
+---
+
+## 31. float64 存汇率导致精度丢失
+
+**现象（设计阶段识别）**
+原实现 `Rate float64`，用 `float64` 存储汇率并参与金额换算。
+
+**根因**
+`float64` 是 IEEE 754 二进制浮点，只能精确表示分母为 2 的幂的分数。`0.1` 这类十进制小数在二进制中是无限循环，存储时就被截断：
+
+```go
+0.1 + 0.2 == 0.30000000000000004   // true
+```
+
+金额换算会累积这类误差。演示时差异看不出来，但这是金融系统的经典事故源。
+
+**更隐蔽的问题：精度在 JSON 解析阶段就丢了**
+
+```go
+type Req struct {
+    Rate float64 `json:"rate"`   // {"rate": 6.6719}
+}
+```
+
+`encoding/json` 解析 JSON 数字时**默认用 float64**，所以哪怕后续转成 `decimal`，精度已经在解析那一刻丢失了。
+
+**解决：三层都绕开 float**
+
+1. **DTO 用 string 接收**
+   ```go
+   type CreateExchangeRateRequest struct {
+       Rate string `json:"rate" binding:"required"`
+   }
+   ```
+   客户端传 `"rate": "6.6719"`（字符串），JSON 解析不碰 float。
+
+2. **解析用 `decimal.NewFromString`**
+   ```go
+   rate, err := decimal.NewFromString(req.Rate)   // 不是 strconv.ParseFloat
+   ```
+
+3. **模型用 `DECIMAL(20,8)`**
+   ```go
+   Rate decimal.Decimal `gorm:"type:decimal(20,8);not null"`
+   ```
+   必须显式声明类型——`decimal.Decimal` 是自定义类型，GORM 无法推断 SQL 类型（参考 #8 的 longtext 坑）。
+
+**外部数据源同理**
+
+frankfurter 返回的 `rates` 是 JSON 数字：
+
+```json
+{"rates": {"CNY": 6.6719}}
+```
+
+如果结构体写 `map[string]float64`，精度在解析时丢失。用 `map[string]json.RawMessage` 拿原始字节：
+
+```go
+type frankfurterResponse struct {
+    Rates map[string]json.RawMessage `json:"rates"`
+}
+```
+
+再交给 `decimal.NewFromString(string(raw))`。
+
+**实测结果**
+
+```
+入库：7.84600000（精确）
+换算：100 × 6.6719 = 667.19（精确，无 667.1900000000001）
+```
+
+**教训**
+- **金额、汇率、任何涉及钱的计算，绝不用 float/double**。用 DECIMAL 类型 + decimal 库，或整数存最小单位（分）。
+- 精度问题要**从输入边界就开始防**：JSON 解析阶段用 float64 接收，后面再用 decimal 也救不回来。
+- 金融 API 的惯例是**用字符串传数值**（Stripe、支付宝都是这样），这不是过度设计。
+- 面试问「为什么金额不能用 float」，答：「float64 是二进制浮点，无法精确表示 0.1 这类十进制小数，`0.1+0.2 != 0.3`，金额会累积误差。标准做法是 DECIMAL 或整数存最小单位。」
+
+---
+
+## 32. 定时拉取任务：外部依赖必须放在写入侧
+
+**背景**
+汇率数据来自外部 API。有两种接法：
+
+```
+❌ 读取侧（同步）：
+GET /convert → 实时调外部 API → 返回
+
+✅ 写入侧（异步）：
+定时任务 → 外部 API → MySQL → Redis → 客户端查询
+```
+
+**读取侧同步调用的三个问题**
+
+| 问题 | 后果 |
+|------|------|
+| 外部 API 挂了 | 我们的换算接口直接 500 |
+| 外部 API 慢 | 用户请求被拖慢，可能超时 |
+| 外部 API 有配额 | 每个用户请求都消耗一次配额，很快用光 |
+
+**写入侧异步拉取的优势**
+
+| 场景 | 行为 |
+|------|------|
+| 外部 API 挂了 | 拉取失败只记日志，数据库保留上次数据，用户照常查询 |
+| 外部 API 慢 | 只影响后台任务，用户请求不受影响 |
+| 有配额限制 | 每小时只调 1 次，远低于限额 |
+
+**这是真实后端系统的典型架构**：外部依赖在写入侧（异步、可重试、可降级），不在读取侧（同步、阻塞、放大故障）。
+
+**实现要点**
+
+```go
+func (f *RateFetcher) Start() {
+    go func() {
+        f.FetchOnce()                      // 启动时立刻拉一次
+
+        ticker := time.NewTicker(f.interval)
+        defer ticker.Stop()
+        for range ticker.C { f.FetchOnce() }
+    }()
+}
+
+func (f *RateFetcher) FetchOnce() {
+    rates, date, err := f.fetch()
+    if err != nil {
+        log.Printf("[warn] fetch failed: %v", err)
+        return                          // ← 只记日志，不 panic、不 log.Fatal
+    }
+    // ...
+}
+```
+
+**四个关键点**
+
+1. **启动时立即拉一次**：只靠 ticker 的话，服务启动后要等一个周期才有数据，演示时表是空的。
+2. **用 `time.Ticker` 而非 `time.Sleep`**：Sleep 会让间隔随单次执行耗时漂移。
+3. **任何错误只记日志**：外部依赖的故障必须被隔离，不能让主服务崩溃。
+4. **HTTP 超时必设**：`http.Client{Timeout: 30s}`。不设超时的 `http.Get` 在对方无响应时会永久阻塞 goroutine。
+
+**教训**
+- **外部依赖的位置决定了系统的可用性上限**。放在读取侧，第三方一挂你就挂；放在写入侧，第三方挂了只是数据不新鲜。
+- 定时任务的第一原则是「失败不能影响主服务」，第二原则是「失败要能自动重试」（下一轮 tick 就是重试）。
+- 面试问「怎么设计第三方 API 集成」，答：「异步拉取落库，查询走本地库 + 缓存，外部依赖故障不影响读取侧可用性。」
+
+---
+
+## 33. 定时任务的幂等：唯一索引去重
+
+**现象（设计阶段识别）**
+定时任务每小时拉取一次，但外部数据**每天只更新一次**。如果不去重：
+
+```
+09:00 拉取 → 插入 29 条
+10:00 拉取 → 又插入 29 条（数据完全相同）
+...
+一天下来 → 696 条重复记录
+```
+
+**根因**
+没有「同一天同一币种对只应有一条记录」的约束。
+
+**关键陷阱：Date 字段的语义**
+
+```go
+// ❌ 存拉取时刻
+record.Date = time.Now()
+// 每次拉取的秒数都不同，唯一索引永不冲突，去重失效
+
+// ✅ 存汇率生效日（外部返回的日期）
+record.Date = date    // "2026-11-13" 解析出的日期
+```
+
+这是最容易踩的坑：**用唯一索引去重的前提是「重复数据的主键列完全相同」**。如果 Date 存的是拉取时刻，每次都不相同，唯一索引形同虚设。
+
+**解决**
+
+```go
+// 联合唯一索引
+FromCurrency string    `gorm:"uniqueIndex:uk_pair_date,priority:1"`
+ToCurrency   string    `gorm:"uniqueIndex:uk_pair_date,priority:2"`
+Date         time.Time `gorm:"uniqueIndex:uk_pair_date,priority:3"`
+```
+
+插入时捕获冲突，计入跳过：
+
+```go
+if err := f.repo.Create(&record); err != nil {
+    if errors.Is(err, gorm.ErrDuplicatedKey) {
+        skipped++          // 正常情况，不是错误
+        continue
+    }
+    log.Printf("[warn] save failed: %v", err)
+    continue
+}
+inserted++
+```
+
+**实测结果**
+
+```
+首次启动：29 new, 0 skipped
+重启后：  0 new, 29 skipped   ← 总数仍是 30（29 自动 + 1 手工）
+```
+
+**教训**
+- **用唯一索引做幂等，前提是重复数据的所有索引列值完全相同**。时间戳类字段要仔细想清楚语义：是「事件发生时间」还是「数据生效时间」。
+- 捕获 `ErrDuplicatedKey` 后计入「跳过」而非「错误」——这是**预期行为**，不该污染错误日志。
+- 唯一索引同时服务查询（最左前缀 + 第三列有序），一个索引解决两个问题。
+
+---
+
+## 34. 内部错误码与 HTTP 状态码的双轨设计
+
+**背景**
+本项目响应体形如 `{code, message, data}`，其中 `code` 与 HTTP 状态码并存。
+
+**为什么不只用 HTTP 状态码**
+HTTP 状态码只有约 60 个且语义固定，业务错误有几百种。例如「用户名已存在」和「邮箱已存在」都是 409，客户端无法区分。
+
+**为什么不只用内部 code**
+HTTP 状态码是基础设施层面的通用约定，代理、网关、监控、浏览器都依赖它。全部返回 200 + 内部 code 会让这些工具失效（比如 CDN 不会缓存 500，但会缓存 200）。
+
+**双轨设计**
+
+| 层 | 职责 | 例子 |
+|----|------|------|
+| HTTP 状态码 | 传输/语义层面的粗粒度分类 | 400 / 401 / 403 / 404 / 409 / 500 |
+| 内部 code | 业务层面的精确区分 | 40000 参数错误、40900 用户名已存在 |
+
+**约定：code 前三位对齐 HTTP 状态码**
+
+```go
+CodeOK           = 0
+CodeBadRequest   = 40000
+CodeUnauthorized = 40100
+CodeForbidden    = 40300
+CodeNotFound     = 40400
+CodeConflict     = 40900
+CodeInternal     = 50000
+```
+
+后两位留给同类错误细分（如 `40901` 用户名已存在、`40902` 邮箱已存在）。
+
+**客户端的两级处理**
+
+```javascript
+if (!response.ok) {              // 粗粒度：先看 HTTP 状态
+    if (status === 401) redirectToLogin()
+    else showError(body.message) // 细粒度：再看 message 或 code
+}
+```
+
+**教训**
+- **HTTP 状态码表达传输层语义，内部 code 表达业务语义**，两者不冲突而是互补。
+- code 前三位对齐 HTTP 状态是常见约定，让排查时一眼能定位类别。
+- 面试问「为什么还要自定义 code」，答：「HTTP 状态码语义固定且数量有限，业务错误需要更细的区分；而且前端可以按 code 做精确分支，比如 40900 提示『换个用户名』，40901 提示『换个邮箱』。」

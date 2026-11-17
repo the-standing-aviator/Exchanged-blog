@@ -11,8 +11,11 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 - **阶段 0（地基修复）已完成**：commit `4911db5`。
 - **阶段 1（MVP：认证 + 文章）已完成并通过端到端验证**：`3709901` → `ab07973` → `4ede659` → `b01e9b5` → `e313944`。
 - **阶段 2 已完成**：点赞（`37349fe`/`464a7b2`/`152c28c`）、评论（`ca4eec8`/`3768624`/`d67b55a`）、收藏（`9cbf792`/`8c2581d`/`2a119a0`）、关注（`b98154a`/`9d6d553`/`bfb8589`）。
-  - 共 12 个 commit、53 个端到端用例：点赞 15（含 20 并发验证唯一索引）、评论 10（软删除占位、三级嵌套拒绝、跨文章挂载拒绝）、收藏 12（收藏时间倒序、软删除文章排除、数据隔离）、关注 16（自关联、可选鉴权、不能关注自己）。
-- **下一步**：阶段 3 —— 汇率模块改造（`exchange_rate_controller.go` 仍是裸函数 + `global.Db` + 裸 `gin.H` 响应，需按现有分层重构）。
+  - 共 12 个 commit、53 个端到端用例。
+- **阶段 3（汇率模块）已完成**：`92cd7e8` 业务层 → `fc9e128` 定时拉取 → `efd1b56` 接口层 → `ab7fc41` 路由与接入。
+  - 14 个用例通过，含**真实外部 API 拉取**（29 条汇率）与重启去重验证。
+  - 关键技术：`decimal.Decimal` 精确计算、定时任务（外部依赖在写入侧）、联合唯一索引去重、SCAN 清理缓存。
+- **下一步**：阶段 4 —— 工程化收尾（单元测试、Swagger、Docker、CI、README）。
 
 ## 环境要求（本地跑起来的前置条件）
 
@@ -40,8 +43,8 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 
 ## 技术栈与分层
 
-- 技术栈：Go 1.26 / Gin / GORM + MySQL / go-redis / JWT / Viper / godotenv
-- 分层：`router → controller → service → repository → model`，另有 `dto` 承载 API 形状
+- 技术栈：Go 1.26 / Gin / GORM + MySQL / go-redis / JWT / Viper / godotenv / shopspring-decimal
+- 分层：`router → controller → service → repository → model`，另有 `dto` 承载 API 形状、`fetcher` 承载定时任务
 - 依赖注入：repository 通过 `NewXxxRepository(db)` 接收 `*gorm.DB`，service 依赖 repository 接口
 - 配置：`config/config.yml` 存非敏感项；密码/密钥走环境变量（`.env`，已被 `.gitignore` 忽略）
 
@@ -67,6 +70,15 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 - 敏感信息绝不进仓库；本地用 `.env`，仓库只留 `.env.example`。
 - service 层不 `import gorm`、不 `import net/http`；ORM 错误在 repository 翻译，HTTP 状态在 controller 映射。
 - 作者身份从 `ctx.GetString("username")` 取，**绝不从请求体取**。
+- **金额/汇率等涉及钱的计算绝不用 `float64`**：用 `decimal.Decimal` + `DECIMAL(20,8)`，DTO 用 `string` 收发（`encoding/json` 解析数字默认用 float64，精度在解析阶段就丢）。
+
+## 定时任务约定
+
+- **外部依赖放写入侧（异步拉取），不放读取侧（同步调用）**：第三方故障不能影响查询可用性。
+- 任务失败**只记日志**，不 panic、不 `log.Fatal`、不中断循环。
+- 用 `time.Ticker` 而非 `time.Sleep`（避免间隔漂移）；启动时先跑一次（避免空表）。
+- HTTP 客户端**必须设超时**；响应体用 `io.LimitReader` 限制上限。
+- 幂等靠**唯一索引**，且时间字段要存「数据生效时间」而非「拉取时刻」（否则唯一索引永不冲突）。
 
 ## Redis 使用约定
 
@@ -76,4 +88,6 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 - **`redis.Nil` 是正常未命中**，不是错误，必须与其他错误分支分开处理。
 - **缓存删除失败只记日志**，不返回错误——业务已成功落库。
 - 缓存穿透用空值/负数标记 + 短 TTL；缓存雪崩用 TTL 随机抖动。
+- **批量删除键用 `SCAN` 不用 `KEYS`**：`KEYS` 是 O(N) 阻塞命令，会卡住 Redis 单线程。
+- **缓存内容损坏时删除并回源**，不把解析错误抛给用户。
 - 本项目用 go-redis **v6**（`+incompatible`），API 不带 context 参数。

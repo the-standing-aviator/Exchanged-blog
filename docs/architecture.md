@@ -122,9 +122,16 @@ User 1 ──< Like            （点赞关系，阶段 2）
 | 字段 | 类型 | 约束 | 说明 |
 |------|------|------|------|
 | id | bigint unsigned | PK, auto | 主键 |
-| from_currency / to_currency | varchar(8) | not null, index | ISO 4217 货币码最长 3 位 |
-| rate | double | not null | 汇率 |
-| date | datetime(3) | index | 记录时间 |
+| from_currency | varchar(8) | not null, 联合唯一索引 priority:1 | ISO 4217 货币码 |
+| to_currency | varchar(8) | not null, 联合唯一索引 priority:2 | 同上 |
+| rate | **decimal(20,8)** | not null | 汇率（精确十进制，**不用 double**） |
+| date | datetime(3) | not null, 联合唯一索引 priority:3 | **汇率生效日**（非拉取时刻） |
+
+> **为什么 rate 用 decimal 而非 double**：`float64` 是二进制浮点，`0.1+0.2 != 0.3`，金额换算会累积误差。`decimal(20,8)` = 20 位总长、8 位小数，足够覆盖任何真实汇率。详见 [troubleshooting.md #31](troubleshooting.md)。
+>
+> **为什么 date 参与唯一索引**：定时任务每小时拉取，但外部数据每天更新一次。`(from_currency, to_currency, date)` 唯一索引让重复插入被数据库原子拒绝。**date 必须存「汇率生效日」而非拉取时刻**——存拉取时刻的话每次秒数都不同，唯一索引永不冲突，去重失效。
+>
+> **为什么不用 GORM 默认类型**：`decimal.Decimal` 是自定义类型，GORM 无法推断 SQL 类型，必须显式声明 `type:decimal(20,8)`（参考 [troubleshooting.md #8](troubleshooting.md)）。
 
 ### 4.3 索引策略
 
@@ -132,7 +139,7 @@ User 1 ──< Like            （点赞关系，阶段 2）
 - `articles.user_id` 普通索引：查「某作者的文章」（个人主页、我的文章）。
 - `articles.title` 索引：支持按标题前缀检索与排序。
 - `article_tags(article_id, tag_id)` 联合主键：中间表天然去重。
-- `exchange_rates.from_currency` / `to_currency` / `date` 索引：汇率查询按币种对 + 时间过滤。
+- `exchange_rates(from_currency, to_currency, date)` 联合唯一索引：既做去重约束，又服务换算查询（前两列精确匹配 + 第三列有序，无需 filesort）。
 - 关键词搜索 `title/content LIKE '%kw%'` **无法用索引**（前导通配符导致索引失效），数据量大时考虑全文索引或 ES（记录为已知限制）。
 
 ## 5. API 设计
@@ -172,8 +179,9 @@ User 1 ──< Like            （点赞关系，阶段 2）
 | DELETE | /api/articles/:id/favorite | 是 | 取消收藏（幂等） | 2 ✅ |
 | GET | /api/articles/:id/favorite | 是 | 查询收藏状态 | 2 ✅ |
 | GET | /api/users/me/favorites | 是 | 我的收藏 | 2 ✅ |
-| GET | /api/exchange-rates | 否 | 汇率列表 | 3 |
-| GET | /api/exchange-rates/convert | 否 | 货币换算 | 3 |
+| GET | /api/exchange-rates | 否 | 汇率列表（分页 + 币种筛选） | 3 ✅ |
+| GET | /api/exchange-rates/convert | 否 | 货币换算 | 3 ✅ |
+| POST | /api/exchange-rates | 是 | 手工录入汇率（兜底） | 3 ✅ |
 
 ### 5.3 列表查询参数（阶段 1）
 
@@ -625,6 +633,91 @@ WHERE follows.following_id = ?
 | 重复关注 | 200（幂等） | 与点赞、收藏一致 |
 | 列表查询目标用户不存在 | 404 | 否则空列表无法区分「用户不存在」与「没关注任何人」 |
 
+### 5.9 汇率接口（阶段 3）
+
+| 方法 | 路径 | 鉴权 | 说明 |
+|------|------|------|------|
+| GET | /api/exchange-rates | 否 | 汇率列表（分页 + 币种筛选） |
+| GET | /api/exchange-rates/convert | 否 | 货币换算 |
+| POST | /api/exchange-rates | 是 | 手工录入（外部 API 不可用时的兜底） |
+
+**路径风格**：`/exchange-rates`（kebab-case）而非 `/exchangeRates`，与 `/articles`、`/users` 一致。
+
+**数据流**
+
+```
+定时任务（每小时）
+    ↓ GET api.frankfurter.dev/v1/latest?from=USD
+外部汇率 API（欧洲央行数据，无需 key、无配额）
+    ↓ json.RawMessage → decimal.NewFromString
+MySQL exchange_rates（DECIMAL(20,8) + 联合唯一索引去重）
+    ↓ 查询时回填
+Redis exchange:rate:{from}:{to}（TTL 10min + 0~60s 抖动）
+    ↓
+客户端查询（不碰外部 API）
+```
+
+> **外部依赖在写入侧而非读取侧**：第三方挂了只是数据不新鲜，用户查询完全不受影响。如果放读取侧实时调用，第三方一挂接口就 500，且每个用户请求都消耗配额。
+
+**换算示例**
+
+```http
+GET /api/exchange-rates/convert?from=USD&to=CNY&amount=100
+```
+
+```json
+{"code":0,"message":"success","data":{
+  "from_currency":"USD","to_currency":"CNY",
+  "amount":"100","rate":"6.6719","result":"667.19",
+  "rate_date":"2026-11-13T08:00:00+08:00"
+}}
+```
+
+**精度处理（三层绕开 float64）**
+
+| 层 | 做法 | 原因 |
+|----|------|------|
+| DTO | `Rate string` / `Amount string` | `encoding/json` 解析 JSON 数字默认用 float64，用 string 接收才不经过 float |
+| Service | `decimal.NewFromString` | 不经过 float64，十进制精度完整保留 |
+| Model | `DECIMAL(20,8)` | 数据库层面就是精确十进制 |
+
+> **外部 API 同理**：`rates` 用 `map[string]json.RawMessage` 接收而非 `map[string]float64`，否则精度在解析阶段就丢失。
+
+**缓存设计**
+
+| 项 | 值 |
+|----|-----|
+| key | `exchange:rate:{from}:{to}` |
+| value | `"6.6719\|1794528000"`（汇率 + 生效日 unix 时间戳） |
+| TTL | 10min + 0~60s 随机抖动 |
+
+> **为什么缓存复合值**：换算响应需要返回 `rate_date`。只缓存数值的话，命中缓存后还得查库拿日期——缓存就失去意义了。
+>
+> **为什么 TTL 比点赞长**：汇率由定时任务每小时更新，数据变化慢；点赞数随时在变。
+
+**错误响应**
+
+| 场景 | HTTP | code | message |
+|------|------|------|---------|
+| 币种对不存在 | 404 | 40400 | 该币种对的汇率不存在 |
+| 金额格式非法或为负 | 400 | 40000 | 金额格式非法或为负数 |
+| 汇率格式非法或非正 | 400 | 40000 | 汇率格式非法或必须为正数 |
+| 源目标币种相同 | 400 | 40000 | 源币种与目标币种不能相同 |
+
+**定时任务**
+
+| 项 | 设计 |
+|----|------|
+| 触发 | 启动时立即一次 + 每小时一次（`time.Ticker`） |
+| 失败处理 | 只记日志，不 panic、不中断循环 |
+| 去重 | 联合唯一索引 `(from_currency, to_currency, date)` |
+| HTTP 超时 | 30s |
+| 响应体上限 | 1MB（`io.LimitReader`） |
+
+> **为什么用 Ticker 而非 Sleep**：Sleep 会让间隔随单次执行耗时漂移（拉取用了 3 秒，实际间隔变成 1h+3s），Ticker 保持固定节奏。
+>
+> **为什么 Date 存生效日而非拉取时刻**：存拉取时刻的话每次秒数都不同，唯一索引永不冲突，去重完全失效。
+
 ## 6. 错误码规范
 
 | code | HTTP | 含义 |
@@ -670,11 +763,12 @@ WHERE follows.following_id = ?
 | 层 | 文件 | 职责 |
 |----|------|------|
 | model | `models/user.go`、`article.go`、`tag.go`、`like.go`、`comment.go`、`favorite.go`、`follow.go`、`exchange_rate.go` | 只有 gorm 标签，显式声明类型 |
-| dto | `dto/response.go`、`code.go`、`auth.go`、`article.go`、`like.go`、`comment.go`、`favorite.go`、`follow.go` | API 形状 + binding 校验 + 错误码常量 |
-| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`comment_repo.go`、`favorite_repo.go`、`follow_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
-| service | `services/auth_service.go`、`article_service.go`、`like_service.go`、`comment_service.go`、`favorite_service.go`、`follow_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、model→DTO |
-| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`comment_controller.go`、`favorite_controller.go`、`follow_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
+| dto | `dto/response.go`、`code.go`、`auth.go`、`article.go`、`like.go`、`comment.go`、`favorite.go`、`follow.go`、`exchange_rate.go` | API 形状 + binding 校验 + 错误码常量 |
+| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`comment_repo.go`、`favorite_repo.go`、`follow_repo.go`、`exchange_rate_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
+| service | `services/auth_service.go`、`article_service.go`、`like_service.go`、`comment_service.go`、`favorite_service.go`、`follow_service.go`、`exchange_rate_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、精确计算、model→DTO |
+| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`comment_controller.go`、`favorite_controller.go`、`follow_controller.go`、`exchange_rate_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
 | middleware | `middleware/auth_middlewares.go` | `AuthMiddleware`（强制）+ `OptionalAuthMiddleware`（可选） |
+| fetcher | `fetcher/exchange_rate_fetcher.go` | 定时拉取外部数据，失败不影响主服务 |
 | router | `router/router.go` | **唯一依赖装配点**：repo → service → controller |
 
 **依赖流向**：`router → controller → service → repository → model`，单向向下，无反向依赖。
@@ -685,8 +779,8 @@ WHERE follows.following_id = ?
 
 | Group | 中间件 | 路由 |
 |-------|--------|------|
-| `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /articles/:id/comments`、`GET /users/:id/following`、`GET /users/:id/followers`、`GET /exchangeRates` |
-| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /articles/:id/comments`、`DELETE /comments/:id`、`POST/DELETE/GET /articles/:id/favorite`、`GET /users/me/favorites`、`POST/DELETE /users/:id/follow`、`POST /exchangeRates` |
+| `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /articles/:id/comments`、`GET /users/:id/following`、`GET /users/:id/followers`、`GET /exchange-rates`、`GET /exchange-rates/convert` |
+| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /articles/:id/comments`、`DELETE /comments/:id`、`POST/DELETE/GET /articles/:id/favorite`、`GET /users/me/favorites`、`POST/DELETE /users/:id/follow`、`POST /exchange-rates` |
 | `/api` + OptionalAuthMiddleware | 可选 JWT | `GET /users/:id`（主页） |
 
 验证方法：启动日志里公开路由显示 `(3 handlers)`，带中间件的显示 `(4 handlers)`——多出的那个就是中间件。

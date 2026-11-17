@@ -919,9 +919,220 @@ POST /articles/A/comments  {"content": "...", "parent_id": 2}
 
 ---
 
-## 32. 待补充（随开发进度更新）
+## 32. 金额精度：为什么不能用 float64
+
+**核心问题**：`float64` 是 IEEE 754 二进制浮点，只能精确表示分母为 2 的幂的分数。
+
+```go
+0.1 + 0.2 == 0.30000000000000004   // true
+```
+
+`0.1` 在二进制中是无限循环小数，存储时就被截断。金额换算会累积误差。
+
+**本项目的三层防护**
+
+| 层 | 做法 | 原因 |
+|----|------|------|
+| **DTO** | `Rate string` | `encoding/json` 解析 JSON 数字默认用 float64，用 string 接收才不经过 float |
+| **解析** | `decimal.NewFromString` | 不经过 float64，十进制精度完整保留 |
+| **存储** | `DECIMAL(20,8)` | 数据库层面就是精确十进制 |
+
+**最容易忽略的是第一层**：哪怕后面用 decimal，只要 DTO 是 `float64`，精度在 JSON 解析那一刻就丢了。
+
+**外部 API 同理**
+
+```go
+// ❌ 精度在解析时丢失
+type Resp struct {
+    Rates map[string]float64 `json:"rates"`
+}
+
+// ✅ 拿原始字节交给 decimal
+type Resp struct {
+    Rates map[string]json.RawMessage `json:"rates"`
+}
+```
+
+**替代方案对比**
+
+| 方案 | 优点 | 缺点 |
+|------|------|------|
+| `DECIMAL` + decimal 库 | 精确、可读 | 需引入依赖 |
+| 整数存最小单位（分） | 精确、无依赖 | 需手动处理小数位 |
+| `float64` | 简单 | **有精度问题** |
+
+**面试怎么答**
+> 「金额和汇率我不用 float64，因为它是二进制浮点，`0.1+0.2 != 0.3`，会累积误差。我用 shopspring/decimal 配合 MySQL 的 DECIMAL(20,8)。关键是精度要从输入边界就开始防——DTO 里我用 string 接收而不是 float64，因为 encoding/json 解析 JSON 数字默认用 float64，一旦用 float64 接收，精度在解析那一刻就丢了，后面再用 decimal 也救不回来。这也是金融 API 用字符串传数值的原因。」
+
+---
+
+## 33. 第三方 API 集成：依赖放在写入侧
+
+**两种接法**
+
+```
+❌ 读取侧（同步）：用户请求 → 实时调外部 API → 返回
+✅ 写入侧（异步）：定时任务 → 外部 API → 本地库 → 用户查询本地库
+```
+
+**读取侧的三个问题**
+
+| 问题 | 后果 |
+|------|------|
+| 外部 API 挂了 | 我们的接口直接 500 |
+| 外部 API 慢 | 用户请求被拖慢、可能超时 |
+| 有配额限制 | 每个用户请求消耗一次配额，很快用光 |
+
+**写入侧的优势**
+
+| 场景 | 行为 |
+|------|------|
+| 外部挂了 | 拉取失败只记日志，库里有上次数据，用户照常查 |
+| 外部慢 | 只影响后台任务 |
+| 有配额 | 每小时调 1 次，远低于限额 |
+
+**这是真实后端系统的典型架构**：外部依赖在写入侧（异步、可重试、可降级），不在读取侧（同步、阻塞、放大故障）。
+
+**实现要点**
+
+```go
+func (f *Fetcher) Start() {
+    go func() {
+        f.FetchOnce()                    // 启动时立即拉一次，避免空表
+        ticker := time.NewTicker(f.interval)
+        defer ticker.Stop()
+        for range ticker.C { f.FetchOnce() }
+    }()
+}
+
+func (f *Fetcher) FetchOnce() {
+    if err != nil {
+        log.Printf("[warn] fetch failed: %v", err)
+        return                        // 只记日志，不 panic、不 Fatal
+    }
+}
+```
+
+**四个必须做的细节**
+
+1. **启动时立即拉一次**：否则要等一个周期才有数据
+2. **`time.Ticker` 而非 `time.Sleep`**：Sleep 会让间隔随执行耗时漂移
+3. **错误只记日志**：外部故障必须隔离，不能让主服务崩溃
+4. **HTTP 超时必设**：`http.Client{Timeout: 30s}`，不设会永久阻塞 goroutine
+
+**面试怎么答**
+> 「第三方 API 我放在写入侧而不是读取侧。写个定时任务每小时拉一次落库，用户查询走本地库加缓存。这样第三方挂了只是数据不新鲜，用户照常能查；如果放读取侧实时调，第三方一挂我们的接口就 500，而且每个用户请求都消耗配额。另外定时任务的错误只记日志不中断，HTTP 客户端必须设超时——不设超时的 http.Get 在对方无响应时会永久阻塞 goroutine。」
+
+---
+
+## 34. 定时任务的幂等设计
+
+**问题**
+定时任务每小时跑一次，但外部数据每天只更新一次。不去重的话一天产生 696 条重复记录。
+
+**解法：联合唯一索引**
+
+```go
+FromCurrency string    `gorm:"uniqueIndex:uk_pair_date,priority:1"`
+ToCurrency   string    `gorm:"uniqueIndex:uk_pair_date,priority:2"`
+Date         time.Time `gorm:"uniqueIndex:uk_pair_date,priority:3"`
+```
+
+插入冲突时计入「跳过」而非「错误」：
+
+```go
+if errors.Is(err, gorm.ErrDuplicatedKey) {
+    skipped++        // 预期行为，不是错误
+    continue
+}
+```
+
+**最容易踩的坑：Date 的语义**
+
+```go
+// ❌ 存拉取时刻：每次秒数都不同，唯一索引永不冲突，去重失效
+record.Date = time.Now()
+
+// ✅ 存汇率生效日（外部返回的日期）
+record.Date = date
+```
+
+**用唯一索引做幂等的前提是：重复数据的所有索引列值完全相同。** 时间戳字段要想清楚是「事件发生时间」还是「数据生效时间」。
+
+**实测**
+
+```
+首次启动：29 new, 0 skipped
+重启后：  0 new, 29 skipped   ← 总数仍是 30
+```
+
+**顺带的好处：唯一索引同时服务查询**
+
+`(from_currency, to_currency, date)` 既做去重约束，又服务换算查询：
+
+```sql
+WHERE from_currency = ? AND to_currency = ? ORDER BY date DESC
+      ↑ 索引第 1 列        ↑ 索引第 2 列          ↑ 索引第 3 列
+```
+
+前两列精确匹配 + 第三列有序，MySQL 直接从索引取数据，**无需额外 filesort**。
+
+**面试怎么答**
+> 「定时任务的幂等我用唯一索引做。比如汇率表，`(from_currency, to_currency, date)` 联合唯一，重复插入会返回唯一键冲突，我捕获后计入『跳过』而不是当错误。这里有个坑：Date 必须存『汇率生效日』而不是『拉取时刻』——存拉取时刻的话每次秒数都不同，唯一索引永远不冲突，去重就失效了。用唯一索引做幂等的前提是重复数据的所有索引列值完全相同。另外这个索引同时服务换算查询，一个索引解决两个问题。」
+
+---
+
+## 35. Redis 的 KEYS 与 SCAN
+
+**问题**：批量删除带前缀的键。
+
+```go
+// ❌ KEYS：O(N) 遍历全部键，会阻塞 Redis
+keys, _ := rdb.Keys("exchange:rate:*").Result()
+rdb.Del(keys...)
+```
+
+**为什么危险**
+Redis 是**单线程**的。`KEYS *` 在百万级键的实例上会阻塞几秒到几十秒，期间**所有其他请求排队等待**。这是生产环境的常见事故。
+
+**正确做法：SCAN**
+
+```go
+var cursor uint64
+for {
+    keys, next, err := rdb.Scan(cursor, "exchange:rate:*", 100).Result()
+    if err != nil { return }
+    if len(keys) > 0 {
+        rdb.Del(keys...)
+    }
+    cursor = next
+    if cursor == 0 { break }
+}
+```
+
+**SCAN 的特点**
+
+| 特性 | 说明 |
+|------|------|
+| 增量遍历 | 每次只处理一批（COUNT 参数），不阻塞 |
+| 游标式 | 返回下一个游标，0 表示遍历完成 |
+| **不保证完整** | 遍历期间键被增删，可能漏掉或重复 |
+
+最后一点很重要：SCAN 不保证快照一致性。但对于「清空缓存」这类场景，漏掉几个键是可接受的（它们会因 TTL 自然过期）。
+
+**其他 SCAN 家族**
+- `SSCAN`：遍历 Set
+- `HSCAN`：遍历 Hash
+- `ZSCAN`：遍历 ZSet
+
+**面试怎么答**
+> 「生产环境不用 KEYS，因为它是 O(N) 的阻塞命令——Redis 是单线程的，`KEYS *` 在键多的实例上会卡住所有请求。用 SCAN，它是游标式增量遍历，每次处理一批不阻塞。代价是 SCAN 不保证完整遍历，遍历期间键被增删可能漏掉，但对清缓存这种场景可以接受，漏掉的会因 TTL 自然过期。」
+
+---
+
+## 36. 待补充（随开发进度更新）
 
 - 单元测试与 mock（阶段 4）
 - Docker 多阶段构建（阶段 4）
-- 索引与慢查询优化（阶段 3）
-- 汇率模块的设计（阶段 3）
+- CI 流水线（阶段 4）
+- Swagger 文档生成（阶段 4）
