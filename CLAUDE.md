@@ -15,14 +15,30 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 - **阶段 3（汇率模块）已完成**：`92cd7e8` 业务层 → `fc9e128` 定时拉取 → `efd1b56` 接口层 → `ab7fc41` 路由与接入。
   - 14 个用例通过，含**真实外部 API 拉取**（29 条汇率）与重启去重验证。
   - 关键技术：`decimal.Decimal` 精确计算、定时任务（外部依赖在写入侧）、联合唯一索引去重、SCAN 清理缓存。
-- **下一步**：阶段 4 —— 工程化收尾（单元测试、Swagger、Docker、CI、README）。
+- **下一步**：阶段 4 —— 工程化收尾（Docker、Swagger、CI、README）。
+
+## 测试（阶段 4 已完成部分）
+
+- **单元测试**：`services/*_test.go`，65 个用例，3 秒，用 mock + miniredis，无需外部依赖。
+- **集成测试**：`repositories/*_test.go`，47 个用例，130 秒，需真实 MySQL（独立库 `blogdb_test`）。
+- **运行方式**：
+  ```bash
+  go test ./services/                    # 只跑单元测试（快）
+  TEST_DB_DSN="root:密码@tcp(127.0.0.1:3306)/blogdb_test?charset=utf8mb4&parseTime=True&loc=Local" go test ./...
+  ```
+- **约定**：
+  - 测试文件与代码同目录（Go 硬性要求），统一用外部测试包（`package xxx_test`）。
+  - 集成测试在 `TEST_DB_DSN` 未设置时 `t.Skip`，不失败。
+  - 断言「副作用」而不只是返回值（如越权时 `assert.Zero(calls)`）。
+  - mock 必须忠实模拟真实实现（查询作用域、关联加载、真实哨兵错误）。
 
 ## 环境要求（本地跑起来的前置条件）
 
 1. MySQL 已建库：`CREATE DATABASE blogdb CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
-2. `.env` 存在且含 `DB_PASSWORD`、`JWT_SECRET`（模板见 `.env.example`）。
-3. Redis 在 `localhost:6379` 运行（阶段 2 起才真正使用）。
-4. 启动：`go run .`，监听 `:3000`。
+2. 集成测试另需测试库：`CREATE DATABASE blogdb_test CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
+3. `.env` 存在且含 `DB_PASSWORD`、`JWT_SECRET`（模板见 `.env.example`）。
+4. Redis 在 `localhost:6379` 运行（阶段 2 起才真正使用）。
+5. 启动：`go run .`，监听 `:3000`。
 
 ## 工作方式（用户明确要求，必须遵守）
 

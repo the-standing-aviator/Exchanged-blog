@@ -1657,3 +1657,173 @@ if (!response.ok) {              // 粗粒度：先看 HTTP 状态
 - **HTTP 状态码表达传输层语义，内部 code 表达业务语义**，两者不冲突而是互补。
 - code 前三位对齐 HTTP 状态是常见约定，让排查时一眼能定位类别。
 - 面试问「为什么还要自定义 code」，答：「HTTP 状态码语义固定且数量有限，业务错误需要更细的区分；而且前端可以按 code 做精确分支，比如 40900 提示『换个用户名』，40901 提示『换个邮箱』。」
+
+---
+
+## 35. mock 不忠实于真实实现，测试就成了自欺欺人
+
+**现象**
+评论服务的 `TestList_SoftDeletedPlaceholder` 首次运行失败：
+
+```
+Error: Should NOT be empty, but was
+Messages: 作者信息应保留，供前端渲染占位
+
+expected: 0
+actual  : 1
+Messages: total 不应包含已删除的评论
+```
+
+**根因：两个问题都在 mock，不在生产代码**
+
+1. **`AuthorName` 为空**：mock 的 `ListTopLevel` 没有模拟真实实现的 `Preload("Author")`，所以 `comment.Author.Username` 是空字符串。
+2. **`total` 算成了 1**：mock 用同一个循环同时产出列表和计数，但真实实现里这两个**刻意用了不同的查询作用域**：
+
+```go
+// 真实 repository
+r.db.Unscoped().Where(...).Find(&comments)        // 列表：含已删除（占位）
+r.db.Model(&Comment{}).Where(...).Count(&total)   // 计数：不含已删除
+```
+
+**解决**
+让 mock 如实模拟这两个行为：
+
+```go
+for _, comment := range m.comments {
+    if comment.ArticleID != articleID || comment.ParentID != nil {
+        continue
+    }
+    // 列表包含已删除的（Unscoped 语义），并填充作者（Preload 语义）
+    result = append(result, *m.withAuthor(comment))
+    // 计数排除已删除的（默认作用域语义）
+    if !comment.DeletedAt.Valid {
+        total++
+    }
+}
+```
+
+**教训**
+- **mock 的价值取决于它有多接近真实实现**。mock 写得太随意，测试通过只能证明「mock 和被测代码自洽」，证明不了真实系统正确。
+- 写 mock 时逐个对照真实实现的每个行为：查询作用域、关联加载、错误翻译、排序、分页。少模拟一个，就少测一个。
+- **测试失败时先怀疑 mock**。如果生产代码逻辑明显正确而测试失败，很可能是 mock 没模拟到位——这时候修 mock 而不是改生产代码。
+
+---
+
+## 36. 测试数据的选择会决定测试是否有意义
+
+**现象**
+`TestArticleRepo_List_KeywordSearch` 失败：
+
+```
+expected: 1
+actual  : 2
+```
+
+搜 `"Go"` 时返回了 2 篇文章，但预期只有 1 篇。
+
+**根因**
+测试数据里有一篇文章内容是 `"Python 的 goroutine 替代方案"`。而 `LIKE '%Go%'` 会匹配 `goroutine` 里的 `go`（MySQL 的 `utf8mb4_unicode_ci` 排序规则**不区分大小写**）。
+
+**这不是 bug**，`LIKE '%kw%'` 的行为就是子串匹配 + 大小写不敏感。是我的测试数据选得不好。
+
+**解决**
+改用互不包含的关键词，并分别覆盖标题与内容：
+
+```go
+// 关键词 "Golang" 只出现在第一篇标题
+// 关键词 "Python" 只出现在第二篇
+// 关键词 "索引" 只出现在第三篇的内容（标题没有）
+```
+
+**另一类同类问题：排序测试的顺序设计**
+
+收藏列表测试要验证「按收藏时间排序而非发布时间」。如果发布顺序和收藏顺序一致，两种实现的结果相同——测试就白做了。所以必须刻意构造**相反的顺序**：
+
+```go
+article1 := seedArticle(...)          // 早发布
+time.Sleep(1100 * time.Millisecond)
+article2 := seedArticle(...)          // 晚发布
+
+repo.Create(alice.ID, article2.ID)    // 先收藏晚发布的
+time.Sleep(1100 * time.Millisecond)
+repo.Create(alice.ID, article1.ID)    // 后收藏早发布的
+
+// 断言：后收藏的（article1）排前面
+assert.Equal(t, article1.ID, articles[0].ID)
+```
+
+**教训**
+- **测试数据要让「正确实现」和「错误实现」产生不同结果**。如果两者结果相同，测试就没有区分能力。
+- 写搜索测试前先想清楚 `LIKE` 的行为：子串匹配、大小写敏感性、通配符转义。关键词之间不能互相包含。
+- 涉及时间排序的测试，用 `time.Sleep` 确保时间戳明确不同（MySQL `datetime(3)` 精度到毫秒）。代价是慢，但换来确定性。
+- 测试失败时先问：**是代码错了，还是测试数据设计得不对？** 后者更常见。
+
+---
+
+## 37. DECIMAL 会规范化尾随零，测试要用数值比较
+
+**现象**
+`TestExchangeRateRepo_FindLatest_DifferentPairs` 失败：
+
+```
+expected: "160.0"
+actual  : "160"
+```
+
+存入 `"160.0"`，读出来是 `"160"`。
+
+**根因**
+`DECIMAL(20,8)` 和 `decimal.Decimal` 都按**数值**存储与表示，尾随零没有意义：
+
+- MySQL 存 `160.0` 到 `DECIMAL(20,8)` → 实际存 `160.00000000`
+- `decimal.Decimal` 读出来后 `String()` → `"160"`（最简形式）
+
+**这不是 bug，是正确的十进制语义**。`160.0` 和 `160` 在数值上相等。
+
+**解决**
+测试断言改用数值比较：
+
+```go
+// ❌ 字符串比较：受格式化影响
+assert.Equal(t, "160.0", rate.Rate.String())
+
+// ✅ 数值比较：这才是正确性标准
+assert.True(t, rate.Rate.Equal(decimal.RequireFromString("160.0")))
+```
+
+**教训**
+- **测试 `decimal` 永远用 `Equal()` 而非字符串比较**。字符串表示受格式化规则影响，数值才是本质。
+- 同理适用于任何「有等价表示」的类型：时间（时区）、URL（尾斜杠）、路径（分隔符）。断言这些类型时想清楚「相等」的定义是什么。
+- 这个失败反而验证了设计正确：如果 `DECIMAL` 不规范化，说明它存的是字符串而不是数值。
+
+---
+
+## 38. Go 的常量折叠让浮点精度演示失效
+
+**现象**
+想写一个测试演示「`float64` 无法精确表示 `0.1 + 0.2`」：
+
+```go
+floatResult := 0.1 + 0.2
+assert.NotEqual(t, 0.3, floatResult)   // ❌ 断言失败
+```
+
+断言失败说明 `floatResult` **等于** `0.3`。
+
+**根因**
+Go 的**常量表达式在编译期用任意精度计算**。`0.1 + 0.2` 两个都是无类型常量，编译器直接用高精度算得精确的 `0.3`，再赋给变量。所以根本走不到运行时的 `float64` 运算。
+
+**解决**
+必须用**变量**强制运行时计算：
+
+```go
+a, b := 0.1, 0.2      // 变量 → 类型确定为 float64
+floatResult := a + b  // 运行时 float64 加法 → 0.30000000000000004
+assert.NotEqual(t, 0.3, floatResult)          // ✅ 现在通过
+assert.InDelta(t, 0.3, floatResult, 1e-15)    // 误差极小但存在
+```
+
+**教训**
+- Go 的常量有「无类型」阶段，编译期用任意精度。**想演示浮点问题必须用变量**。
+- 同理，`const x = 1 << 62` 这类大数常量在编译期不会溢出，但赋给 `int32` 变量时会。
+- 这个知识点在面试里可以主动提：「Go 的常量是无类型的，编译期用高精度计算，所以 `0.1+0.2 == 0.3` 在常量层面成立，只有变量才暴露浮点误差。」

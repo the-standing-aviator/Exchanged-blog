@@ -784,3 +784,103 @@ GET /api/exchange-rates/convert?from=USD&to=CNY&amount=100
 | `/api` + OptionalAuthMiddleware | 可选 JWT | `GET /users/:id`（主页） |
 
 验证方法：启动日志里公开路由显示 `(3 handlers)`，带中间件的显示 `(4 handlers)`——多出的那个就是中间件。
+
+## 10. 测试架构
+
+### 10.1 分层策略
+
+```
+        /\
+       /  \      E2E（手动 curl，67 个用例，阶段 1~3 完成）
+      /____\
+     /      \    集成测试（47 个，真实 MySQL，130 秒）
+    /________\
+   /          \  单元测试（65 个，mock + miniredis，3 秒）
+  /____________\
+```
+
+| 层 | 测试方式 | 数量 | 耗时 | 验证什么 |
+|----|---------|------|------|---------|
+| service | mock | 65 | 3 秒 | 业务规则：归属校验、幂等、分页归一化、精度 |
+| repository | 真实 MySQL | 47 | 130 秒 | SQL 正确性：唯一索引、事务、JOIN、DECIMAL |
+
+### 10.2 文件组织
+
+Go 强制测试文件与代码同目录：
+
+```
+services/
+├── auth_service.go
+├── auth_service_test.go        ← 与代码同目录
+├── article_service_test.go
+├── like_service_test.go
+├── comment_service_test.go
+├── follow_service_test.go
+├── exchange_rate_service_test.go
+└── mocks_test.go               ← 共享的 mock（不进生产构建）
+
+repositories/
+├── setup_test.go               ← 集成测试基础设施
+├── like_repo_test.go
+├── comment_repo_test.go
+├── favorite_repo_test.go
+├── exchange_rate_repo_test.go
+├── article_repo_test.go
+└── follow_repo_test.go
+```
+
+**全部使用外部测试包**（`package services_test` / `package repositories_test`）：
+
+- 只能访问导出标识符 → 强制验证「公开 API 是否够用」
+- 避免测试耦合内部实现 → 重构不会让测试全挂
+
+### 10.3 依赖处理
+
+| 依赖 | 测试方案 | 理由 |
+|------|---------|------|
+| MySQL | 独立库 `blogdb_test` + 真实连接 | 核心测试点依赖 MySQL 特有行为（唯一索引错误码、`GREATEST`、`DECIMAL`），SQLite 测不出 |
+| Redis | miniredis（纯 Go 内存实现） | `likeService` 依赖具体 `*redis.Client` 而非接口，为测试改造生产代码属过度设计；miniredis 还能 `Close()` 模拟故障 |
+| Repository | 手写 mock | 接口方法少（3~7 个），手写比 mockgen 更直观且可定制行为 |
+
+**集成测试的开关**：
+
+```go
+dsn := os.Getenv("TEST_DB_DSN")
+if dsn == "" {
+    t.Skip("TEST_DB_DSN 未设置，跳过集成测试")
+}
+```
+
+无数据库环境下 `go test ./...` 不会失败，只是跳过集成测试。
+
+**运行方式**：
+
+```bash
+# 只跑单元测试（快，无需数据库）
+go test ./services/
+
+# 跑全部（含集成测试）
+TEST_DB_DSN="root:密码@tcp(127.0.0.1:3306)/blogdb_test?charset=utf8mb4&parseTime=True&loc=Local" \
+  go test ./...
+```
+
+### 10.4 关键测试点索引
+
+| 测试 | 验证的设计 |
+|------|-----------|
+| `TestLikeRepo_ConcurrentLikes` | 20 并发点赞仅 1 次成功（唯一索引原子裁决） |
+| `TestLike_RedisDownDegrades` | Redis 故障时降级读库 |
+| `TestCommentRepo_ListTopLevel_ExcludesDeletedFromTotal` | 软删除双作用域（列表含占位、计数不含） |
+| `TestFavoriteRepo_ListByUser_OrderedByFavoritedAt` | 按收藏时间而非发布时间排序 |
+| `TestArticleRepo_UpdateWithTags_DoesNotTouchLikes` | `Select` 限定字段，不清零点赞数 |
+| `TestConvert_PrecisionIsExact` | 7 种精度场景，结果精确到 2 位小数 |
+| `TestExchangeRateRepo_DecimalPrecision` | `DECIMAL(20,8)` 存入读出完全相等 |
+| `TestFollowRepo_DirectionIsAsymmetric` | 关注有方向，A→B ≠ B→A |
+| `TestLogin_SameErrorForBothCases` | 防用户名枚举 |
+
+### 10.5 测试数据原则
+
+- **必须能让「正确实现」与「错误实现」产生不同结果**（如排序测试刻意构造相反顺序）
+- **mock 必须忠实模拟真实实现**（查询作用域、关联加载、错误翻译）
+- **断言副作用**（越权时不写库、Redis 故障仍可用），而非只断言返回值
+- **测试前后各清一次表**（`TRUNCATE` 重置自增 ID），避免异常中断的脏数据

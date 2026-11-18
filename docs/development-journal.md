@@ -91,6 +91,13 @@
 | 2026-11-16 | 汇率路径从 `/exchangeRates` 改为 `/exchange-rates` | kebab-case 符合 REST 惯例，与 `/articles`、`/users` 风格一致。项目无真实用户，现在改成本最低 |
 | 2026-11-16 | `InvalidateAll` 用 SCAN 而非 KEYS | KEYS 是 O(N) 阻塞命令，会卡住 Redis 单线程；SCAN 是游标式增量遍历，对线上服务安全 |
 | 2026-11-16 | 缓存内容损坏时删除并回源，不把错误抛给用户 | 缓存是加速层，它出问题不该让接口报错。删脏缓存、回源重建，用户无感知 |
+| 2026-11-17 | 测试用 `package services_test`（外部测试包） | Go 强制测试文件与代码同目录；用外部测试包只能访问导出标识符，强制验证「公开 API 是否够用」，也避免测试耦合内部实现 |
+| 2026-11-17 | service 测试用手写 mock 而非 mockgen | 接口方法少（3~7 个），手写更直观、无构建步骤，且可定制行为（模拟重复键、软删除） |
+| 2026-11-17 | Redis 相关测试用 miniredis 而非 mock | `likeService` 依赖具体 `*redis.Client` 而非接口；为测试改造生产代码属过度设计。miniredis 是纯 Go 内存实现，还能模拟故障 |
+| 2026-11-17 | repository 集成测试用独立库 `blogdb_test` | 集成测试会写删数据，绝不能污染开发库 |
+| 2026-11-17 | 集成测试用真实 MySQL 而非 SQLite | 核心测试点依赖 MySQL 特有行为：联合唯一索引错误码、`GREATEST` 函数、`DECIMAL` 精度。SQLite 测出的「通过」在 MySQL 上可能不成立 |
+| 2026-11-17 | 集成测试 `TEST_DB_DSN` 未设置时 `t.Skip` | 无数据库环境下 `go test ./...` 不会一片红；配置了才真正执行 |
+| 2026-11-17 | 测试断言「不写库」而不只是「返回错误」 | 若实现是「先写后校验」，返回值也正确但数据已被改坏。`assert.Zero(calls)` 才能证明拒绝发生在写入之前 |
 
 ## 五、会话记录（Session Log）
 
@@ -563,6 +570,89 @@ Redis exchange:rate:{from}:{to}（TTL 10min + 抖动）
 **待办**
 - [ ] 文章详情/列表的 `likes` 字段应改为从缓存读（与 Redis 可能短暂不一致）
 - [ ] 阶段 4：单元测试、Swagger、Docker、CI、README
+
+### 2026-11-17 · 阶段 4（一）：测试体系完成
+
+**用户决策**：测试范围 = service 单元测试（mock）+ repository 集成测试（真库）；部署 = Docker + docker-compose 全套。
+
+**测试金字塔**
+
+```
+        /\
+       /  \    E2E（手动 curl，67 个用例，阶段 1~3 已完成）
+      /____\
+     /      \  集成测试（47 个，真实 MySQL，130 秒）
+    /________\
+   /          \ 单元测试（65 个，mock，3 秒）
+  /____________\
+```
+
+**完成的代码（按提交顺序）**
+
+| Commit | 内容 |
+|--------|------|
+| `d805dba` | test(services): 新增 repository 接口的测试替身 |
+| `4744bad` | test(auth): 认证服务单元测试（7 个） |
+| `b046014` | test(article): 文章服务单元测试（12 个） |
+| `8cccf6a` | test(like): 点赞服务单元测试（10 个，含 Redis 降级） |
+| `3c7524c` | test(comment): 评论服务单元测试（14 个） |
+| `ec4ce79` | test(follow): 关注服务单元测试（12 个） |
+| `3dcc1b8` | test(exchange): 汇率服务单元测试（14 个） |
+| `b6022a1` | test(repositories): 集成测试基础设施 |
+| `916cd57` | test(repositories): 点赞仓库集成测试（10 个） |
+| `74ac024` | test(repositories): 评论仓库集成测试（13 个） |
+| `74486f4` | test(repositories): 收藏仓库集成测试（10 个） |
+| `863004d` | test(repositories): 汇率仓库集成测试（10 个） |
+| `07141bb` | test(repositories): 文章与关注仓库集成测试（24 个） |
+
+**测试结果**
+
+```
+ok  	exchangeapp/services	      3.353s    (65 个测试)
+ok  	exchangeapp/repositories	129.771s  (47 个测试)
+132 个测试函数通过（含子测试）
+```
+
+**关键技术点**
+
+1. **外部测试包**（`package services_test`）：强制验证公开 API 是否够用，避免测试耦合内部实现。
+2. **手写 mock**：接口方法少时比 mockgen 更直观，且可定制行为（`forceDuplicateOnCreate` 模拟并发竞态）。
+3. **miniredis**：`likeService` 依赖具体 `*redis.Client` 而非接口，用纯 Go 内存 Redis 而非改造生产代码。还能 `mr.Close()` 模拟故障验证降级。
+4. **真实 MySQL**：联合唯一索引、`GREATEST`、`DECIMAL` 精度都依赖 MySQL 特有行为。
+5. **`t.Skip` 而非失败**：`TEST_DB_DSN` 未设置时跳过集成测试。
+6. **断言「不写库」**：安全测试不仅要验证返回错误，还要验证副作用没发生。
+
+**最有价值的测试**
+
+| 测试 | 证明了什么 |
+|------|-----------|
+| `TestLikeRepo_ConcurrentLikes` | 20 并发点赞只有 1 次成功，其余被唯一索引拒绝，计数为 1 |
+| `TestLike_RedisDownDegrades` | 关闭 miniredis 后功能仍可用（降级读库） |
+| `TestCommentRepo_ListTopLevel_ExcludesDeletedFromTotal` | 软删除双作用域：列表含占位、计数不含 |
+| `TestFavoriteRepo_ListByUser_OrderedByFavoritedAt` | 刻意构造相反顺序，区分「按收藏时间」与「按发布时间」 |
+| `TestArticleRepo_UpdateWithTags_DoesNotTouchLikes` | `Select` 限定字段，更新不清零点赞数 |
+| `TestConvert_PrecisionIsExact` | 7 种精度场景，结果精确到 2 位小数 |
+
+**本轮记录的问题（详见 troubleshooting.md #35~#38）**
+
+| # | 问题 | 性质 |
+|---|------|------|
+| 35 | mock 不忠实于真实实现，测试就成了自欺欺人 | 测试设计缺陷 |
+| 36 | 测试数据的选择会决定测试是否有意义 | 测试设计方法 |
+| 37 | DECIMAL 会规范化尾随零，测试要用数值比较 | 断言方法错误 |
+| 38 | Go 的常量折叠让浮点精度演示失效 | 语言特性 |
+
+**测试带来的三个真实发现**
+
+1. **mock 必须模拟双作用域**：评论的列表用 `Unscoped`、计数用默认作用域。mock 图省事用一个循环，测试立刻失败——反过来证明了这条设计是真实存在的。
+2. **DECIMAL 规范化尾随零**：`"160.0"` 读出是 `"160"`，字符串比较失败。改用 `decimal.Equal()` 后通过，也确认了字段确实是数值类型而非字符串。
+3. **`LIKE '%Go%'` 会匹配 `goroutine`**：关键词测试数据选得不好，两篇文章都命中。改用互不包含的词后正确。
+
+**待办**
+- [ ] Docker 多阶段构建 + docker-compose
+- [ ] Swagger 文档
+- [ ] CI 流水线
+- [ ] README
 
 ## 六、已知问题清单（来自初次代码审查）
 
