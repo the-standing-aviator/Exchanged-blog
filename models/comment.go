@@ -20,8 +20,8 @@ type Comment struct {
 	gorm.Model
 	// 联合索引 (article_id, parent_id)：服务「查某文章的顶级评论」
 	// （WHERE article_id=? AND parent_id IS NULL，走最左前缀 + 第二列）。
-	ArticleID uint `gorm:"not null;index:idx_article_parent,priority:1"`
-	UserID    uint `gorm:"not null;index"`
+	ArticleID uint   `gorm:"not null;index:idx_article_parent,priority:1"`
+	UserID    uint   `gorm:"not null;index"`
 	Content   string `gorm:"type:varchar(500);not null"`
 	// ParentID 为 nil 表示顶级评论。用指针而非 uint，
 	// 因为 0 无法区分「没有父评论」和「父评论 ID 是 0」。

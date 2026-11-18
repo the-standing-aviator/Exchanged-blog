@@ -21,6 +21,7 @@ import (
 //   - GREATEST() 函数（SQLite 没有）
 //   - DECIMAL 精度（SQLite 用动态类型）
 //   - 软删除与 Unscoped 的配合
+//
 // 用 SQLite 测出来的「通过」在 MySQL 上可能不成立。
 //
 // 为什么用 t.Skip 而不是 t.Fatal：

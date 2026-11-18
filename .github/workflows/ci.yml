@@ -1,0 +1,155 @@
+name: CI
+
+# 触发条件：推送到 main、向 main 提 PR、手动触发
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# 同一分支的新推送会取消上一次未完成的运行，避免浪费
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Go 版本与 go.mod 保持一致
+  GO_VERSION: '1.26'
+
+jobs:
+  # ============================================================
+  # 任务 1：代码检查（快，失败则后续任务不必跑）
+  # ============================================================
+  lint:
+    name: 代码检查
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # 用 go.sum 做缓存键，依赖没变时跳过下载
+          cache: true
+
+      - name: 检查依赖是否整洁
+        # 如果有人手改了 go.mod 但没跑 go mod tidy，这里会失败
+        run: |
+          go mod tidy
+          git diff --exit-code go.mod go.sum || {
+            echo "::error::go.mod/go.sum 不整洁，请本地运行 go mod tidy"
+            exit 1
+          }
+
+      - name: gofmt 格式检查
+        run: |
+          unformatted=$(gofmt -l . | grep -v '^api/' || true)
+          if [ -n "$unformatted" ]; then
+            echo "::error::以下文件未格式化，请运行 gofmt -w："
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet 静态检查
+        run: go vet ./...
+
+      - name: 构建
+        run: go build -v ./...
+
+  # ============================================================
+  # 任务 2：单元测试（不需要数据库，秒级）
+  # ============================================================
+  unit-test:
+    name: 单元测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: 运行 service 层单元测试
+        # 不需要 TEST_DB_DSN，集成测试会自动 skip
+        run: go test -v -race -coverprofile=coverage.out -covermode=atomic ./services/...
+
+      - name: 上传覆盖率
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+          retention-days: 7
+
+  # ============================================================
+  # 任务 3：集成测试（需要真实 MySQL）
+  # ============================================================
+  integration-test:
+    name: 集成测试
+    runs-on: ubuntu-latest
+
+    services:
+      # GitHub Actions 的 service containers：与 job 同一网络，
+      # 通过 localhost:3306 访问
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_ROOT_PASSWORD: testpassword
+          MYSQL_DATABASE: blogdb_test
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -ptestpassword"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: 等待 MySQL 就绪
+        run: |
+          for i in $(seq 1 30); do
+            if mysqladmin ping -h 127.0.0.1 -P 3306 -u root -ptestpassword --silent 2>/dev/null; then
+              echo "MySQL 已就绪"
+              exit 0
+            fi
+            echo "等待 MySQL... ($i/30)"
+            sleep 2
+          done
+          echo "::error::MySQL 启动超时"
+          exit 1
+
+      - name: 运行集成测试
+        env:
+          # 与 setup_test.go 里的环境变量名一致
+          TEST_DB_DSN: "root:testpassword@tcp(127.0.0.1:3306)/blogdb_test?charset=utf8mb4&parseTime=True&loc=Local"
+        run: go test -v -race ./repositories/...
+
+  # ============================================================
+  # 任务 4：Docker 镜像构建（验证 Dockerfile 可用）
+  # ============================================================
+  docker-build:
+    name: Docker 构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: 构建镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          # 只构建不推送：验证 Dockerfile 能成功构建即可
+          push: false
+          # 用 GitHub Actions 缓存加速后续构建
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          tags: exchanged-blog:ci

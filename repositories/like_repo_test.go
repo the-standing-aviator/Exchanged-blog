@@ -69,9 +69,9 @@ func TestLikeRepo_ConcurrentLikes(t *testing.T) {
 
 	const goroutines = 20
 	var (
-		wg        sync.WaitGroup
-		mu        sync.Mutex
-		successes int
+		wg         sync.WaitGroup
+		mu         sync.Mutex
+		successes  int
 		duplicates int
 	)
 

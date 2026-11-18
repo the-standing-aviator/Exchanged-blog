@@ -13,9 +13,9 @@ import "time"
 // 同样不用 gorm.Model：软删除会让 (user_id, article_id) 唯一索引失效，
 // 取消收藏后就无法再次收藏。
 type Favorite struct {
-	ID        uint      `gorm:"primaryKey"`
-	UserID    uint      `gorm:"not null;uniqueIndex:uk_user_article_fav,priority:1"`
-	ArticleID uint      `gorm:"not null;uniqueIndex:uk_user_article_fav,priority:2;index"`
+	ID        uint `gorm:"primaryKey"`
+	UserID    uint `gorm:"not null;uniqueIndex:uk_user_article_fav,priority:1"`
+	ArticleID uint `gorm:"not null;uniqueIndex:uk_user_article_fav,priority:2;index"`
 	// CreatedAt 既是「收藏时间」，也是收藏列表的排序依据。
 	CreatedAt time.Time `gorm:"index"`
 }
