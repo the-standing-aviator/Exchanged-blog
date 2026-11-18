@@ -1,0 +1,85 @@
+# docker-compose 编排：app + MySQL + Redis
+#
+# 用法：
+#   cp .env.example .env      # 填写密码与 JWT 密钥
+#   docker compose up -d      # 启动全部服务
+#   docker compose logs -f app
+#   docker compose down -v    # 停止并删除数据卷
+
+services:
+  # ---------- MySQL ----------
+  mysql:
+    image: mysql:8.0
+    container_name: exchanged-blog-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME:-blogdb}
+      # 统一字符集，避免中文乱码
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      # 数据持久化：容器删除后数据仍在
+      - mysql-data:/var/lib/mysql
+    ports:
+      # 只绑定到本机，不暴露到公网
+      - "127.0.0.1:3306:3306"
+    healthcheck:
+      # app 依赖 MySQL 就绪，用它做启动顺序控制
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${DB_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ---------- Redis ----------
+  redis:
+    image: redis:7-alpine
+    container_name: exchanged-blog-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      # AOF 持久化：Redis 重启后数据不丢
+      - redis-data:/data
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ---------- 应用 ----------
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: exchanged-blog-app
+    restart: unless-stopped
+    environment:
+      # 关键：用环境变量覆盖 config.yml 里的 127.0.0.1
+      # 容器之间通过服务名通信（mysql / redis 是 DNS 名）
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_NAME: ${DB_NAME:-blogdb}
+      DB_PASSWORD: ${DB_PASSWORD}
+      REDIS_ADDR: redis:6379
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRE_HOURS: "72"
+      TZ: Asia/Shanghai
+    ports:
+      - "3000:3000"
+    depends_on:
+      # service_healthy 而非 service_started：
+      # 等 MySQL/Redis 真正就绪再启动 app，否则会因连接失败而 log.Fatal 退出
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+volumes:
+  mysql-data:
+  redis-data:
