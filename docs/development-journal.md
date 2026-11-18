@@ -32,8 +32,8 @@
 4. 阶段 1：认证 + 文章（MVP）✅
 5. 阶段 2：互动 + 关注收藏 ✅
 6. 阶段 3：汇率模块 ✅
-7. 阶段 4：工程化收尾
-8. 简历故事提炼
+7. 阶段 4：工程化收尾 ✅
+8. 简历故事提炼（待进行）
 
 ## 四、决策记录（Decision Log）
 
@@ -653,6 +653,107 @@ ok  	exchangeapp/repositories	129.771s  (47 个测试)
 - [ ] Swagger 文档
 - [ ] CI 流水线
 - [ ] README
+
+### 2026-11-18 · 阶段 4（二）：容器化、API 文档、CI、README 完成
+
+**完成的代码（按提交顺序）**
+
+| Commit | 内容 |
+|--------|------|
+| `9f849ba` | chore(docker): 多阶段构建与 compose 编排 |
+| `3dd7a25` | docs(swagger): 接入 swaggo 自动生成 API 文档 |
+| `d7b3eed` | ci: 新增 GitHub Actions 流水线 |
+| `3d7f25f` | docs: 新增 README 项目门面 |
+
+**1. Docker（`9f849ba`）**
+
+**遇到的真实问题**：`config.yml` 写死 `127.0.0.1`/`localhost`，容器内连不到 `mysql`/`redis` 服务。
+
+**解法**：Viper 环境变量覆盖。
+
+```go
+viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
+viper.AutomaticEnv()
+// 显式绑定，让「哪些配置支持覆盖」一目了然
+envBindings := map[string]string{
+    "database.host": "DB_HOST",
+    "redis.addr":    "REDIS_ADDR",
+    ...
+}
+```
+
+**验证方式**：`DB_HOST=invalid-host-for-test go run .` → 报 `lookup invalid-host-for-test: no such host`，证明环境变量确实覆盖了配置文件。
+
+**Dockerfile 的六个要点**：
+
+| 要点 | 原因 |
+|------|------|
+| 多阶段构建 | 镜像从 800MB+ 降到 ~20MB |
+| 先 `COPY go.mod go.sum` 再 `COPY . .` | 层缓存：改代码不必重下依赖 |
+| `CGO_ENABLED=0` | 静态链接，可跑在 alpine |
+| `-ldflags="-s -w"` + `-trimpath` | 减体积 + 构建可复现 |
+| 装 `ca-certificates` + `tzdata` | 不加会因 HTTPS 证书/时区数据缺失而失败 |
+| 非 root 用户运行 | 容器安全基本要求 |
+
+**compose 的三个要点**：`depends_on` 用 `service_healthy`（MySQL 启动后还需时间就绪）、端口只绑 `127.0.0.1`、数据卷持久化。
+
+**2. Swagger（`3dd7a25`）**
+
+用代码注解（swaggo）而非手写 yaml——注解与 handler 同文件，改接口不易忘记更新。
+
+**生成物放 `api/` 而非 `docs/`**：`docs/` 已被人工编写的 Markdown 占用，自动生成物与手写文档应分目录，避免误改生成文件。
+
+**注解的关键写法**：
+
+```go
+//	@Success	201	{object}	dto.Response{data=dto.ArticleResponse}
+```
+
+嵌套语法让 `data` 字段的具体结构可见，而非 `object{}`。
+
+生成命令必须带 `--parseDependency`，否则跨包类型（如 `dto.Response`）解析失败。
+
+**验证结果**：26 个接口、25 个数据模型、BearerAuth 安全定义全部正确。
+
+**3. CI（`d7b3eed`）**
+
+四个并行任务：lint / unit-test / integration-test / docker-build。
+
+**CI 立刻抓到两个真实问题**：
+
+| 问题 | 详情 |
+|------|------|
+| `go.mod` 不整洁 | 5 个直接依赖被误标 `// indirect`（miniredis/testify/swaggo），此前一直未发现 |
+| 7 个文件未格式化 | 结构体 tag 对齐问题，`gofmt -l` 抓出 |
+
+**这就是 CI 的价值**：把「靠人记得做的事」变成「自动化强制」。
+
+**其他设计**：`concurrency` 取消同分支重复运行；集成测试用 GitHub Actions service container 起 MySQL 并显式循环等待；单元与集成测试均开 `-race`（项目有 20 并发测试）。
+
+**本地模拟 CI 结果**：全部通过，`-race` 下单元测试 41 秒、集成测试 115 秒，service 层覆盖率 64.1%。
+
+**4. README（`3d7f25f`）**
+
+核心数据全部实际统计（无估算）：4,444 行生产代码 / 3,671 行测试 / 132 个测试 / 26 个接口 / 9 张表 / 64.1% 覆盖率。
+
+快速开始的三个 curl 示例全部实际执行验证通过。
+
+「值得一看的问题档案」精选 8 个问题——这是给面试官看的差异化内容。
+
+**阶段 4 总结**
+
+| 模块 | Commit | 产出 |
+|------|--------|------|
+| 测试 | 13 个 | 132 个测试（65 单元 + 47 集成） |
+| Docker | 1 个 | 多阶段构建 + compose 编排 |
+| Swagger | 1 个 | 26 接口的交互式文档 |
+| CI | 1 个 | 四任务并行流水线 |
+| README | 1 个 | 项目门面 |
+
+**待办**
+- [ ] 用户操作项：启动 Docker Desktop 后实际构建镜像验证
+- [ ] 用户操作项：轮换曾泄露到 git 历史的数据库密码
+- [ ] 可选优化：文章详情/列表的 `likes` 字段改为从缓存读
 
 ## 六、已知问题清单（来自初次代码审查）
 
