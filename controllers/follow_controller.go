@@ -21,7 +21,19 @@ func NewFollowController(followService services.FollowService) *FollowController
 	return &FollowController{followService: followService}
 }
 
-// Follow POST /api/users/:id/follow（需登录）
+// Follow 关注
+//
+//	@Summary		关注用户
+//	@Description	幂等。不能关注自己（400）。目标用户必须存在（404）。
+//	@Tags			关注
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		int	true	"用户 ID"
+//	@Success		200	{object}	dto.Response{data=dto.FollowResponse}
+//	@Failure		400	{object}	dto.Response	"不能关注自己"
+//	@Failure		401	{object}	dto.Response	"未登录"
+//	@Failure		404	{object}	dto.Response	"用户不存在"
+//	@Router			/users/{id}/follow [post]
 func (c *FollowController) Follow(ctx *gin.Context) {
 	targetID, ok := parseID(ctx)
 	if !ok {
@@ -37,7 +49,17 @@ func (c *FollowController) Follow(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// Unfollow DELETE /api/users/:id/follow（需登录）
+// Unfollow 取消关注
+//
+//	@Summary		取消关注
+//	@Description	幂等：未关注时取消也返回成功。
+//	@Tags			关注
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		int	true	"用户 ID"
+//	@Success		200	{object}	dto.Response{data=dto.FollowResponse}
+//	@Failure		401	{object}	dto.Response	"未登录"
+//	@Router			/users/{id}/follow [delete]
 func (c *FollowController) Unfollow(ctx *gin.Context) {
 	targetID, ok := parseID(ctx)
 	if !ok {
@@ -53,7 +75,18 @@ func (c *FollowController) Unfollow(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// Following GET /api/users/:id/following（公开）
+// Following 关注列表
+//
+//	@Summary		某人关注的人
+//	@Description	公开数据，无需登录。已注销用户不会出现。
+//	@Tags			关注
+//	@Produce		json
+//	@Param			id			path		int	true	"用户 ID"
+//	@Param			page		query		int	false	"页码，默认 1"
+//	@Param			page_size	query		int	false	"每页条数，默认 10，上限 100"
+//	@Success		200			{object}	dto.Response{data=dto.FollowListResponse}
+//	@Failure		404			{object}	dto.Response	"用户不存在"
+//	@Router			/users/{id}/following [get]
 func (c *FollowController) Following(ctx *gin.Context) {
 	targetID, ok := parseID(ctx)
 	if !ok {
@@ -75,7 +108,18 @@ func (c *FollowController) Following(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// Followers GET /api/users/:id/followers（公开）
+// Followers 粉丝列表
+//
+//	@Summary		某人的粉丝
+//	@Description	公开数据，无需登录。
+//	@Tags			关注
+//	@Produce		json
+//	@Param			id			path		int	true	"用户 ID"
+//	@Param			page		query		int	false	"页码，默认 1"
+//	@Param			page_size	query		int	false	"每页条数，默认 10，上限 100"
+//	@Success		200			{object}	dto.Response{data=dto.FollowListResponse}
+//	@Failure		404			{object}	dto.Response	"用户不存在"
+//	@Router			/users/{id}/followers [get]
 func (c *FollowController) Followers(ctx *gin.Context) {
 	targetID, ok := parseID(ctx)
 	if !ok {
@@ -97,11 +141,17 @@ func (c *FollowController) Followers(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// Profile GET /api/users/:id（公开）
+// Profile 用户主页
 //
-// 未登录也能访问：主页是公开数据。若请求带了有效 token，
-// 中间件会写入 username，此时额外返回「我是否已关注他」。
-// 用 OptionalAuth 而非 AuthMiddleware，见路由配置。
+//	@Summary		用户主页
+//	@Description	公开数据，未登录也能访问。带有效 token 时额外返回 is_following。
+//	@Description	使用 OptionalAuth 中间件：token 无效时不返回 401，而是降级为未登录。
+//	@Tags			关注
+//	@Produce		json
+//	@Param			id	path		int	true	"用户 ID"
+//	@Success		200	{object}	dto.Response{data=dto.UserProfileResponse}
+//	@Failure		404	{object}	dto.Response	"用户不存在"
+//	@Router			/users/{id} [get]
 func (c *FollowController) Profile(ctx *gin.Context) {
 	targetID, ok := parseID(ctx)
 	if !ok {

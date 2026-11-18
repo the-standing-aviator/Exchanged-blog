@@ -29,7 +29,18 @@ func NewAuthServiceFromConfig(userRepo repositories.UserRepository) services.Aut
 	)
 }
 
-// Register POST /api/auth/register
+// Register 注册
+//
+//	@Summary		注册
+//	@Description	用户名唯一（3~32 字符），密码 6~64 字符。注册成功直接返回 token，无需二次登录。
+//	@Tags			认证
+//	@Accept			json
+//	@Produce		json
+//	@Param			body	body		dto.RegisterRequest	true	"注册信息"
+//	@Success		201		{object}	dto.Response{data=dto.AuthResponse}
+//	@Failure		400		{object}	dto.Response	"参数校验失败"
+//	@Failure		409		{object}	dto.Response	"用户名已存在"
+//	@Router			/auth/register [post]
 func (c *AuthController) Register(ctx *gin.Context) {
 	var req dto.RegisterRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
@@ -46,7 +57,18 @@ func (c *AuthController) Register(ctx *gin.Context) {
 	ctx.JSON(http.StatusCreated, dto.OK(resp))
 }
 
-// Login POST /api/auth/login
+// Login 登录
+//
+//	@Summary		登录
+//	@Description	用户名不存在与密码错误返回同一错误，防止用户名枚举。
+//	@Tags			认证
+//	@Accept			json
+//	@Produce		json
+//	@Param			body	body		dto.LoginRequest	true	"登录信息"
+//	@Success		200		{object}	dto.Response{data=dto.AuthResponse}
+//	@Failure		400		{object}	dto.Response	"参数校验失败"
+//	@Failure		401		{object}	dto.Response	"用户名或密码错误"
+//	@Router			/auth/login [post]
 func (c *AuthController) Login(ctx *gin.Context) {
 	var req dto.LoginRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
@@ -63,7 +85,16 @@ func (c *AuthController) Login(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// Me GET /api/auth/me —— 返回当前 token 对应的用户名，供前端校验登录态是否有效。
+// Me 当前用户
+//
+//	@Summary		当前用户
+//	@Description	返回 token 对应的用户名，供前端校验登录态是否仍然有效。
+//	@Tags			认证
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Success		200	{object}	dto.Response{data=object{username=string}}
+//	@Failure		401	{object}	dto.Response	"未登录或 token 无效"
+//	@Router			/auth/me [get]
 func (c *AuthController) Me(ctx *gin.Context) {
 	username := ctx.GetString("username")
 	ctx.JSON(http.StatusOK, dto.OK(gin.H{"username": username}))

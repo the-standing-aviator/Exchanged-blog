@@ -4,10 +4,10 @@ import "time"
 
 // CreateArticleRequest 创建文章请求。
 type CreateArticleRequest struct {
-	Title   string   `json:"title" binding:"required"`
-	Content string   `json:"content" binding:"required"`
-	Preview string   `json:"preview"` // 摘要，可选
-	Tags    []string `json:"tags"`    // 标签名列表，可选
+	Title   string   `json:"title" binding:"required" example:"Go 并发入门"`
+	Content string   `json:"content" binding:"required" example:"goroutine 与 channel 的基本用法"`
+	Preview string   `json:"preview" example:"并发基础"` // 摘要，可选
+	Tags    []string `json:"tags" example:"Go,并发"`    // 标签名列表，可选
 }
 
 // UpdateArticleRequest 更新文章请求（整体替换可编辑字段）。

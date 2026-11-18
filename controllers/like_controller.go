@@ -28,7 +28,19 @@ func NewLikeController(likeService services.LikeService) *LikeController {
 	return &LikeController{likeService: likeService}
 }
 
-// Like POST /api/articles/:id/like（需登录）
+// Like 点赞
+//
+//	@Summary		点赞
+//	@Description	幂等：重复点赞返回成功，计数不重复增加。采用 PUT 语义而非 toggle，
+//	@Description	避免用户双击或网络重试导致状态反复。
+//	@Tags			点赞
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		int	true	"文章 ID"
+//	@Success		200	{object}	dto.Response{data=dto.LikeResponse}
+//	@Failure		401	{object}	dto.Response	"未登录"
+//	@Failure		404	{object}	dto.Response	"文章不存在"
+//	@Router			/articles/{id}/like [post]
 func (c *LikeController) Like(ctx *gin.Context) {
 	id, ok := parseID(ctx)
 	if !ok {
@@ -44,7 +56,17 @@ func (c *LikeController) Like(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// Unlike DELETE /api/articles/:id/like（需登录）
+// Unlike 取消点赞
+//
+//	@Summary		取消点赞
+//	@Description	幂等：未点赞时取消也返回成功。
+//	@Tags			点赞
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		int	true	"文章 ID"
+//	@Success		200	{object}	dto.Response{data=dto.LikeResponse}
+//	@Failure		401	{object}	dto.Response	"未登录"
+//	@Router			/articles/{id}/like [delete]
 func (c *LikeController) Unlike(ctx *gin.Context) {
 	id, ok := parseID(ctx)
 	if !ok {
@@ -60,7 +82,18 @@ func (c *LikeController) Unlike(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// Status GET /api/articles/:id/like（需登录，因为要判断「我」是否点过赞）
+// Status 点赞状态
+//
+//	@Summary		查询点赞状态
+//	@Description	返回当前用户是否已点赞以及文章的总点赞数。计数优先读 Redis 缓存。
+//	@Tags			点赞
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		int	true	"文章 ID"
+//	@Success		200	{object}	dto.Response{data=dto.LikeStatusResponse}
+//	@Failure		401	{object}	dto.Response	"未登录"
+//	@Failure		404	{object}	dto.Response	"文章不存在"
+//	@Router			/articles/{id}/like [get]
 func (c *LikeController) Status(ctx *gin.Context) {
 	id, ok := parseID(ctx)
 	if !ok {

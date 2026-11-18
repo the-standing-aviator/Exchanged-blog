@@ -1,0 +1,1280 @@
+basePath: /api
+definitions:
+  dto.ArticleListResponse:
+    properties:
+      list:
+        items:
+          $ref: '#/definitions/dto.ArticleSummary'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  dto.ArticleResponse:
+    properties:
+      author_id:
+        type: integer
+      author_name:
+        type: string
+      content:
+        type: string
+      created_at:
+        type: string
+      id:
+        type: integer
+      likes:
+        type: integer
+      preview:
+        type: string
+      tags:
+        items:
+          type: string
+        type: array
+      title:
+        type: string
+      updated_at:
+        type: string
+    type: object
+  dto.ArticleSummary:
+    properties:
+      author_name:
+        type: string
+      created_at:
+        type: string
+      id:
+        type: integer
+      likes:
+        type: integer
+      preview:
+        type: string
+      tags:
+        items:
+          type: string
+        type: array
+      title:
+        type: string
+    type: object
+  dto.AuthResponse:
+    properties:
+      token:
+        example: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
+        type: string
+    type: object
+  dto.CommentListResponse:
+    properties:
+      list:
+        items:
+          $ref: '#/definitions/dto.CommentResponse'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        description: 顶级评论总数
+        type: integer
+    type: object
+  dto.CommentResponse:
+    properties:
+      author_id:
+        type: integer
+      author_name:
+        type: string
+      content:
+        type: string
+      created_at:
+        type: string
+      deleted:
+        type: boolean
+      id:
+        type: integer
+      parent_id:
+        type: integer
+      replies:
+        description: 仅顶级评论带回复
+        items:
+          $ref: '#/definitions/dto.CommentResponse'
+        type: array
+    type: object
+  dto.ConvertResponse:
+    properties:
+      amount:
+        type: string
+      from_currency:
+        type: string
+      rate:
+        type: string
+      rate_date:
+        description: 所用汇率的录入时间
+        type: string
+      result:
+        type: string
+      to_currency:
+        type: string
+    type: object
+  dto.CreateArticleRequest:
+    properties:
+      content:
+        example: goroutine 与 channel 的基本用法
+        type: string
+      preview:
+        description: 摘要，可选
+        example: 并发基础
+        type: string
+      tags:
+        description: 标签名列表，可选
+        example:
+        - Go
+        - 并发
+        items:
+          type: string
+        type: array
+      title:
+        example: Go 并发入门
+        type: string
+    required:
+    - content
+    - title
+    type: object
+  dto.CreateCommentRequest:
+    properties:
+      content:
+        maxLength: 500
+        minLength: 1
+        type: string
+      parent_id:
+        description: 指针：区分「没传」和「传了 0」
+        type: integer
+    required:
+    - content
+    type: object
+  dto.CreateExchangeRateRequest:
+    properties:
+      from_currency:
+        description: |-
+          货币码用 ISO 4217 标准，长度 3（如 USD、CNY）。
+          binding 限定 3 位，避免 "US"、"USDD" 这类脏数据。
+        type: string
+      rate:
+        description: |-
+          Rate 用 string 接收：JSON 数字在解析时可能已经丢失精度
+          （encoding/json 默认把数字解析为 float64）。
+          用字符串传给 decimal 解析才能保证精确。
+        type: string
+      to_currency:
+        type: string
+    required:
+    - from_currency
+    - rate
+    - to_currency
+    type: object
+  dto.ExchangeRateListResponse:
+    properties:
+      list:
+        items:
+          $ref: '#/definitions/dto.ExchangeRateResponse'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  dto.ExchangeRateResponse:
+    properties:
+      date:
+        type: string
+      from_currency:
+        type: string
+      id:
+        type: integer
+      rate:
+        description: 字符串形式，避免 JSON 数字精度丢失
+        type: string
+      to_currency:
+        type: string
+    type: object
+  dto.FavoriteItem:
+    properties:
+      author_name:
+        type: string
+      created_at:
+        type: string
+      favorited_at:
+        type: string
+      id:
+        type: integer
+      likes:
+        type: integer
+      preview:
+        type: string
+      tags:
+        items:
+          type: string
+        type: array
+      title:
+        type: string
+    type: object
+  dto.FavoriteListResponse:
+    properties:
+      list:
+        items:
+          $ref: '#/definitions/dto.FavoriteItem'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  dto.FavoriteResponse:
+    properties:
+      favorited:
+        type: boolean
+    type: object
+  dto.FollowItem:
+    properties:
+      followed_at:
+        type: string
+      id:
+        type: integer
+      username:
+        type: string
+    type: object
+  dto.FollowListResponse:
+    properties:
+      list:
+        items:
+          $ref: '#/definitions/dto.FollowItem'
+        type: array
+      page:
+        type: integer
+      page_size:
+        type: integer
+      total:
+        type: integer
+    type: object
+  dto.FollowResponse:
+    properties:
+      following:
+        type: boolean
+    type: object
+  dto.LikeResponse:
+    properties:
+      liked:
+        description: true=已点赞，false=未点赞
+        type: boolean
+      likes:
+        description: 该文章当前点赞总数
+        type: integer
+    type: object
+  dto.LikeStatusResponse:
+    properties:
+      liked:
+        type: boolean
+      likes:
+        type: integer
+    type: object
+  dto.LoginRequest:
+    properties:
+      password:
+        example: secret123
+        type: string
+      username:
+        example: alice
+        type: string
+    required:
+    - password
+    - username
+    type: object
+  dto.RegisterRequest:
+    properties:
+      password:
+        example: secret123
+        maxLength: 64
+        minLength: 6
+        type: string
+      username:
+        example: alice
+        maxLength: 32
+        minLength: 3
+        type: string
+    required:
+    - password
+    - username
+    type: object
+  dto.Response:
+    properties:
+      code:
+        type: integer
+      data: {}
+      message:
+        type: string
+    type: object
+  dto.UpdateArticleRequest:
+    properties:
+      content:
+        type: string
+      preview:
+        type: string
+      tags:
+        items:
+          type: string
+        type: array
+      title:
+        type: string
+    type: object
+  dto.UserProfileResponse:
+    properties:
+      follower_count:
+        description: 多少人关注他
+        type: integer
+      following_count:
+        description: 他关注了多少人
+        type: integer
+      id:
+        type: integer
+      is_following:
+        description: IsFollowing 当前登录用户是否已关注他。未登录时为 false。
+        type: boolean
+      username:
+        type: string
+    type: object
+host: localhost:3000
+info:
+  contact:
+    name: the-standing-aviator
+  description: |-
+    内容社区 + 汇率工具的 RESTful 后端服务。
+
+    统一响应格式：{code, message, data}，code=0 表示成功。
+    错误码前三位对齐 HTTP 状态码（40000/40100/40300/40400/40900/50000）。
+
+    认证方式：请求头带 Authorization: Bearer <token>，
+    token 由 /api/auth/register 或 /api/auth/login 获取。
+  title: Exchanged-blog API
+  version: "1.0"
+paths:
+  /articles:
+    get:
+      description: |-
+        支持分页、关键词搜索（标题+内容）、标签筛选。列表项不含正文以减少传输量。
+        page_size 超过 100 会被截断为 100。
+      parameters:
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 10，上限 100
+        in: query
+        name: page_size
+        type: integer
+      - description: 标题或内容关键词
+        in: query
+        name: keyword
+        type: string
+      - description: 标签名筛选
+        in: query
+        name: tag
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.ArticleListResponse'
+              type: object
+      summary: 文章列表
+      tags:
+      - 文章
+    post:
+      consumes:
+      - application/json
+      description: 标签会自动去重并创建不存在的标签。文章与标签的写入在同一事务内完成。
+      parameters:
+      - description: 文章内容
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.CreateArticleRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.ArticleResponse'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 创建文章
+      tags:
+      - 文章
+  /articles/{id}:
+    delete:
+      description: 软删除。仅作者本人可操作。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "403":
+          description: 无权操作该资源
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 文章不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 删除文章
+      tags:
+      - 文章
+    get:
+      description: 返回文章全文、标签与作者信息。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.ArticleResponse'
+              type: object
+        "400":
+          description: 无效的文章 ID
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 文章不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      summary: 文章详情
+      tags:
+      - 文章
+    put:
+      consumes:
+      - application/json
+      description: 整体替换语义（PUT）：未传的字段会被置空。仅作者本人可操作。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 新内容
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.UpdateArticleRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.ArticleResponse'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "403":
+          description: 无权操作该资源
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 文章不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 更新文章
+      tags:
+      - 文章
+  /articles/{id}/comments:
+    get:
+      description: |-
+        分页针对顶级评论，回复随顶级评论一起返回。已删除的评论保留占位
+        （content 为空、deleted=true），但不计入 total。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 10，上限 100
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.CommentListResponse'
+              type: object
+      summary: 评论列表
+      tags:
+      - 评论
+    post:
+      consumes:
+      - application/json
+      description: |-
+        带 parent_id 表示回复，不带则为顶级评论。只支持两级（不能回复回复）。
+        父评论必须属于同一篇文章，否则返回 400。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 评论内容
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.CreateCommentRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.CommentResponse'
+              type: object
+        "400":
+          description: 参数非法 / 三级嵌套 / 父评论跨文章
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 文章或评论不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 发表评论或回复
+      tags:
+      - 评论
+  /articles/{id}/favorite:
+    delete:
+      description: 幂等：未收藏时取消也返回成功。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.FavoriteResponse'
+              type: object
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 取消收藏
+      tags:
+      - 收藏
+    get:
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.FavoriteResponse'
+              type: object
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 查询收藏状态
+      tags:
+      - 收藏
+    post:
+      description: 幂等：重复收藏返回成功。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.FavoriteResponse'
+              type: object
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 文章不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 收藏文章
+      tags:
+      - 收藏
+  /articles/{id}/like:
+    delete:
+      description: 幂等：未点赞时取消也返回成功。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.LikeResponse'
+              type: object
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 取消点赞
+      tags:
+      - 点赞
+    get:
+      description: 返回当前用户是否已点赞以及文章的总点赞数。计数优先读 Redis 缓存。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.LikeStatusResponse'
+              type: object
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 文章不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 查询点赞状态
+      tags:
+      - 点赞
+    post:
+      description: |-
+        幂等：重复点赞返回成功，计数不重复增加。采用 PUT 语义而非 toggle，
+        避免用户双击或网络重试导致状态反复。
+      parameters:
+      - description: 文章 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.LikeResponse'
+              type: object
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 文章不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 点赞
+      tags:
+      - 点赞
+  /auth/login:
+    post:
+      consumes:
+      - application/json
+      description: 用户名不存在与密码错误返回同一错误，防止用户名枚举。
+      parameters:
+      - description: 登录信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.LoginRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.AuthResponse'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "401":
+          description: 用户名或密码错误
+          schema:
+            $ref: '#/definitions/dto.Response'
+      summary: 登录
+      tags:
+      - 认证
+  /auth/me:
+    get:
+      description: 返回 token 对应的用户名，供前端校验登录态是否仍然有效。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  properties:
+                    username:
+                      type: string
+                  type: object
+              type: object
+        "401":
+          description: 未登录或 token 无效
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 当前用户
+      tags:
+      - 认证
+  /auth/register:
+    post:
+      consumes:
+      - application/json
+      description: 用户名唯一（3~32 字符），密码 6~64 字符。注册成功直接返回 token，无需二次登录。
+      parameters:
+      - description: 注册信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.RegisterRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.AuthResponse'
+              type: object
+        "400":
+          description: 参数校验失败
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "409":
+          description: 用户名已存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      summary: 注册
+      tags:
+      - 认证
+  /comments/{id}:
+    delete:
+      description: 软删除，保留占位以维持对话完整。幂等：重复删除返回成功。仅作者本人可操作。
+      parameters:
+      - description: 评论 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "403":
+          description: 无权操作该资源
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 评论不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 删除评论
+      tags:
+      - 评论
+  /exchange-rates:
+    get:
+      description: |-
+        按日期倒序。可按源币种/目标币种筛选。数据由定时任务每小时从
+        frankfurter.dev（欧洲央行）拉取。
+      parameters:
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 10，上限 100
+        in: query
+        name: page_size
+        type: integer
+      - description: 源币种，如 USD
+        in: query
+        name: from
+        type: string
+      - description: 目标币种，如 CNY
+        in: query
+        name: to
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.ExchangeRateListResponse'
+              type: object
+      summary: 汇率列表
+      tags:
+      - 汇率
+    post:
+      consumes:
+      - application/json
+      description: |-
+        定时任务已自动拉取汇率，此接口用于外部 API 不可用时补录。
+        rate 用字符串传递以避免 JSON 数字解析时的浮点精度丢失。
+      parameters:
+      - description: 汇率信息
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.CreateExchangeRateRequest'
+      produces:
+      - application/json
+      responses:
+        "201":
+          description: Created
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.ExchangeRateResponse'
+              type: object
+        "400":
+          description: 汇率格式非法 / 同币种
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 手工录入汇率
+      tags:
+      - 汇率
+  /exchange-rates/convert:
+    get:
+      description: |-
+        使用 decimal 精确计算，结果保留 2 位小数（四舍五入）。
+        amount 用字符串传递以避免精度丢失。使用该币种对的最新汇率。
+      parameters:
+      - description: 源币种，如 USD
+        in: query
+        name: from
+        required: true
+        type: string
+      - description: 目标币种，如 CNY
+        in: query
+        name: to
+        required: true
+        type: string
+      - description: 金额，如 100
+        in: query
+        name: amount
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.ConvertResponse'
+              type: object
+        "400":
+          description: 金额非法 / 同币种
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 该币种对的汇率不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      summary: 货币换算
+      tags:
+      - 汇率
+  /users/{id}:
+    get:
+      description: |-
+        公开数据，未登录也能访问。带有效 token 时额外返回 is_following。
+        使用 OptionalAuth 中间件：token 无效时不返回 401，而是降级为未登录。
+      parameters:
+      - description: 用户 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.UserProfileResponse'
+              type: object
+        "404":
+          description: 用户不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      summary: 用户主页
+      tags:
+      - 关注
+  /users/{id}/follow:
+    delete:
+      description: 幂等：未关注时取消也返回成功。
+      parameters:
+      - description: 用户 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.FollowResponse'
+              type: object
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 取消关注
+      tags:
+      - 关注
+    post:
+      description: 幂等。不能关注自己（400）。目标用户必须存在（404）。
+      parameters:
+      - description: 用户 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.FollowResponse'
+              type: object
+        "400":
+          description: 不能关注自己
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+        "404":
+          description: 用户不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 关注用户
+      tags:
+      - 关注
+  /users/{id}/followers:
+    get:
+      description: 公开数据，无需登录。
+      parameters:
+      - description: 用户 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 10，上限 100
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.FollowListResponse'
+              type: object
+        "404":
+          description: 用户不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      summary: 某人的粉丝
+      tags:
+      - 关注
+  /users/{id}/following:
+    get:
+      description: 公开数据，无需登录。已注销用户不会出现。
+      parameters:
+      - description: 用户 ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 10，上限 100
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.FollowListResponse'
+              type: object
+        "404":
+          description: 用户不存在
+          schema:
+            $ref: '#/definitions/dto.Response'
+      summary: 某人关注的人
+      tags:
+      - 关注
+  /users/me/favorites:
+    get:
+      description: |-
+        按收藏时间倒序（非文章发布时间）。已删除的文章不会出现。
+        路径用 me 而非 :id，从设计上消除越权面。
+      parameters:
+      - description: 页码，默认 1
+        in: query
+        name: page
+        type: integer
+      - description: 每页条数，默认 10，上限 100
+        in: query
+        name: page_size
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/dto.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.FavoriteListResponse'
+              type: object
+        "401":
+          description: 未登录
+          schema:
+            $ref: '#/definitions/dto.Response'
+      security:
+      - BearerAuth: []
+      summary: 我的收藏列表
+      tags:
+      - 收藏
+schemes:
+- http
+securityDefinitions:
+  BearerAuth:
+    description: 格式为 "Bearer <token>"，token 从登录接口获取
+    in: header
+    name: Authorization
+    type: apiKey
+swagger: "2.0"

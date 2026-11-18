@@ -18,7 +18,19 @@ func NewArticleController(articleService services.ArticleService) *ArticleContro
 	return &ArticleController{articleService: articleService}
 }
 
-// Create POST /api/articles（需登录）
+// Create 创建文章
+//
+//	@Summary		创建文章
+//	@Description	标签会自动去重并创建不存在的标签。文章与标签的写入在同一事务内完成。
+//	@Tags			文章
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			body	body		dto.CreateArticleRequest	true	"文章内容"
+//	@Success		201		{object}	dto.Response{data=dto.ArticleResponse}
+//	@Failure		400		{object}	dto.Response	"参数校验失败"
+//	@Failure		401		{object}	dto.Response	"未登录"
+//	@Router			/articles [post]
 func (c *ArticleController) Create(ctx *gin.Context) {
 	var req dto.CreateArticleRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
@@ -38,7 +50,19 @@ func (c *ArticleController) Create(ctx *gin.Context) {
 	ctx.JSON(http.StatusCreated, dto.OK(resp))
 }
 
-// List GET /api/articles?page=1&page_size=10&keyword=xx&tag=yy（无需登录）
+// List 文章列表
+//
+//	@Summary		文章列表
+//	@Description	支持分页、关键词搜索（标题+内容）、标签筛选。列表项不含正文以减少传输量。
+//	@Description	page_size 超过 100 会被截断为 100。
+//	@Tags			文章
+//	@Produce		json
+//	@Param			page		query		int		false	"页码，默认 1"
+//	@Param			page_size	query		int		false	"每页条数，默认 10，上限 100"
+//	@Param			keyword		query		string	false	"标题或内容关键词"
+//	@Param			tag			query		string	false	"标签名筛选"
+//	@Success		200			{object}	dto.Response{data=dto.ArticleListResponse}
+//	@Router			/articles [get]
 func (c *ArticleController) List(ctx *gin.Context) {
 	var query dto.ArticleListQuery
 	// ShouldBindQuery 绑定 URL 查询串；binding 标签负责 page>=1、page_size<=100 的校验
@@ -56,7 +80,17 @@ func (c *ArticleController) List(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// GetByID GET /api/articles/:id（无需登录）
+// GetByID 文章详情
+//
+//	@Summary		文章详情
+//	@Description	返回文章全文、标签与作者信息。
+//	@Tags			文章
+//	@Produce		json
+//	@Param			id	path		int	true	"文章 ID"
+//	@Success		200	{object}	dto.Response{data=dto.ArticleResponse}
+//	@Failure		400	{object}	dto.Response	"无效的文章 ID"
+//	@Failure		404	{object}	dto.Response	"文章不存在"
+//	@Router			/articles/{id} [get]
 func (c *ArticleController) GetByID(ctx *gin.Context) {
 	id, ok := parseID(ctx)
 	if !ok {
@@ -72,7 +106,22 @@ func (c *ArticleController) GetByID(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// Update PUT /api/articles/:id（需登录且为作者本人）
+// Update 更新文章
+//
+//	@Summary		更新文章
+//	@Description	整体替换语义（PUT）：未传的字段会被置空。仅作者本人可操作。
+//	@Tags			文章
+//	@Accept			json
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id		path		int							true	"文章 ID"
+//	@Param			body	body		dto.UpdateArticleRequest	true	"新内容"
+//	@Success		200		{object}	dto.Response{data=dto.ArticleResponse}
+//	@Failure		400		{object}	dto.Response	"参数校验失败"
+//	@Failure		401		{object}	dto.Response	"未登录"
+//	@Failure		403		{object}	dto.Response	"无权操作该资源"
+//	@Failure		404		{object}	dto.Response	"文章不存在"
+//	@Router			/articles/{id} [put]
 func (c *ArticleController) Update(ctx *gin.Context) {
 	id, ok := parseID(ctx)
 	if !ok {
@@ -94,7 +143,19 @@ func (c *ArticleController) Update(ctx *gin.Context) {
 	ctx.JSON(http.StatusOK, dto.OK(resp))
 }
 
-// Delete DELETE /api/articles/:id（需登录且为作者本人）
+// Delete 删除文章
+//
+//	@Summary		删除文章
+//	@Description	软删除。仅作者本人可操作。
+//	@Tags			文章
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			id	path		int	true	"文章 ID"
+//	@Success		200	{object}	dto.Response
+//	@Failure		401	{object}	dto.Response	"未登录"
+//	@Failure		403	{object}	dto.Response	"无权操作该资源"
+//	@Failure		404	{object}	dto.Response	"文章不存在"
+//	@Router			/articles/{id} [delete]
 func (c *ArticleController) Delete(ctx *gin.Context) {
 	id, ok := parseID(ctx)
 	if !ok {

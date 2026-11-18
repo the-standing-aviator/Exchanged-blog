@@ -10,6 +10,11 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	swaggerFiles "github.com/swaggo/files"
+	ginSwagger "github.com/swaggo/gin-swagger"
+
+	// 匿名导入以注册 swagger 文档（swag init 生成）
+	_ "exchangeapp/api"
 )
 
 // SetupRouter 组装依赖并注册路由。
@@ -17,6 +22,11 @@ import (
 // 各层之间只认接口，所以更换实现只需改这一处。
 func SetupRouter() *gin.Engine {
 	r := gin.Default()
+
+	// Swagger UI：http://localhost:3000/swagger/index.html
+	// 只在开发/演示环境暴露。生产环境应通过配置关闭或加访问限制，
+	// 因为 API 文档会暴露所有接口结构，是攻击者的侦察信息源。
+	r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
 
 	// ---- 依赖装配 ----
 	userRepo := repositories.NewUserRepository(global.Db)
