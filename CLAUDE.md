@@ -23,6 +23,8 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 
 **规模**：4,444 行生产代码 / 3,671 行测试代码 / 26 个 API / 9 张表 / 53 个 commit。
 
+**前端**：`web/` 目录，用 `html/template` + `go:embed` 托管单页应用，访问 `http://localhost:3000/` 即可。前端与后端同源，无需 CORS。
+
 **用户待办**：
 1. 启动 Docker Desktop 后执行 `docker compose up -d --build` 验证镜像构建
 2. 轮换曾泄露到 git 历史的数据库密码（`ALTER USER`）
@@ -80,7 +82,7 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 ## 技术栈与分层
 
 - 技术栈：Go 1.26 / Gin / GORM + MySQL / go-redis / JWT / Viper / godotenv / shopspring-decimal
-- 分层：`router → controller → service → repository → model`，另有 `dto` 承载 API 形状、`fetcher` 承载定时任务
+- 分层：`router → controller → service → repository → model`，另有 `dto` 承载 API 形状、`fetcher` 承载定时任务、`web` 承载前端资源
 - 依赖注入：repository 通过 `NewXxxRepository(db)` 接收 `*gorm.DB`，service 依赖 repository 接口
 - 配置：`config/config.yml` 存非敏感项；密码/密钥走环境变量（`.env`，已被 `.gitignore` 忽略）
 
@@ -94,6 +96,7 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 | [docs/development-journal.md](docs/development-journal.md) | 开发进度、决策记录、会话记录、路线图 |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | 遇到的问题与解决方案（含根因分析） |
 | [docs/interview-notes.md](docs/interview-notes.md) | 开发中学到的知识点，面试可直接复用 |
+| [docs/frontend-api-guide.md](docs/frontend-api-guide.md) | 前端对接文档：26 个接口的请求/响应/错误处理 |
 
 ## 重要约定
 
