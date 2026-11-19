@@ -42,6 +42,12 @@ type Comment struct {
 	ReplyToID *uint `gorm:"index"`
 	// Author 只读关联，json:"-" 防止序列化递归与密码泄露。
 	Author User `gorm:"foreignKey:UserID" json:"-"`
-	// ReplyTo 只读关联，用于显示「回复 @某人」。
-	ReplyTo *User `gorm:"foreignKey:ReplyToID" json:"-"`
+	// ReplyTo 指向被回复的那条评论（自关联）。
+	//
+	// 类型必须是 *Comment 而不是 *User：字段名 ReplyTo + 类型 *User 会让
+	// GORM 推断成「ReplyToID 指向 users.id」，建出错误的外键约束，
+	// 插入时因 reply_to_id 不是合法 user id 而报外键错误。
+	// 这里要的是「回复了哪条评论」，所以指向 comments 表自己。
+	// 显示「回复 @某人」时用 ReplyTo.Author.Username。
+	ReplyTo *Comment `gorm:"foreignKey:ReplyToID" json:"-"`
 }

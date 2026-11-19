@@ -40,7 +40,7 @@ func newCommentService(
 	articleRepo *mockArticleRepo,
 	userRepo *mockUserRepo,
 ) services.CommentService {
-	return services.NewCommentService(commentRepo, articleRepo, userRepo)
+	return services.NewCommentService(commentRepo, articleRepo, userRepo, &mockNotifier{})
 }
 
 // TestCreateComment_TopLevel 创建顶级评论：parent_id 应为 nil。

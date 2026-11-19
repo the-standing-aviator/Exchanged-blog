@@ -17,6 +17,12 @@ func respondError(ctx *gin.Context, err error) {
 	case errors.Is(err, services.ErrUserExists):
 		ctx.JSON(http.StatusConflict, dto.Fail(dto.CodeConflict, "用户名已存在"))
 
+	case errors.Is(err, services.ErrUsernameTaken):
+		ctx.JSON(http.StatusConflict, dto.Fail(dto.CodeConflict, "该用户名已被占用，请换一个"))
+
+	case errors.Is(err, services.ErrNotificationNotFound):
+		ctx.JSON(http.StatusNotFound, dto.Fail(dto.CodeNotFound, "通知不存在"))
+
 	case errors.Is(err, services.ErrInvalidCredentials):
 		ctx.JSON(http.StatusUnauthorized, dto.Fail(dto.CodeUnauthorized, "用户名或密码错误"))
 

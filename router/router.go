@@ -47,14 +47,25 @@ func SetupRouter() *gin.Engine {
 	favoriteRepo := repositories.NewFavoriteRepository(global.Db)
 	followRepo := repositories.NewFollowRepository(global.Db)
 	rateRepo := repositories.NewExchangeRateRepository(global.Db)
+	notifyRepo := repositories.NewNotificationRepository(global.Db)
 
 	authService := controllers.NewAuthServiceFromConfig(userRepo)
 	articleService := services.NewArticleService(articleRepo, tagRepo, userRepo)
 	likeService := services.NewLikeService(likeRepo, userRepo, global.RedisDB)
-	commentService := services.NewCommentService(commentRepo, articleRepo, userRepo)
 	favoriteService := services.NewFavoriteService(favoriteRepo, articleRepo, userRepo)
 	followService := services.NewFollowService(followRepo, userRepo)
 	rateService := services.NewExchangeRateService(rateRepo, global.RedisDB)
+
+	// 通知服务先建：评论/点赞/关注都要用它发通知。
+	notifyService := services.NewNotificationService(notifyRepo, userRepo)
+
+	// 评论服务注入 notifier：发评论时触发通知。
+	// like/follow 的通知接入留到后续（需要改它们的构造函数）。
+	commentService := services.NewCommentService(commentRepo, articleRepo, userRepo, notifyService)
+
+	profileService := services.NewProfileService(
+		userRepo, articleRepo, likeRepo, commentRepo, favoriteRepo, followRepo,
+	)
 
 	authController := controllers.NewAuthController(authService)
 	articleController := controllers.NewArticleController(articleService)
@@ -63,6 +74,8 @@ func SetupRouter() *gin.Engine {
 	favoriteController := controllers.NewFavoriteController(favoriteService)
 	followController := controllers.NewFollowController(followService)
 	rateController := controllers.NewExchangeRateController(rateService)
+	profileController := controllers.NewProfileController(profileService)
+	notifyController := controllers.NewNotificationController(notifyService)
 
 	// 启动汇率定时拉取任务。
 	// 放在路由装配之后、路由注册之前——任务本身是异步的，
@@ -133,6 +146,19 @@ func SetupRouter() *gin.Engine {
 
 		// 汇率录入需登录；定时任务已自动拉取，此接口用于手工补录兜底
 		authed.POST("/exchange-rates", rateController.Create)
+
+		// 个人中心
+		authed.GET("/users/me", profileController.Me)
+		authed.PUT("/users/me", profileController.UpdateMe)
+		authed.GET("/users/me/articles", profileController.MyArticles)
+		authed.GET("/users/me/likes", profileController.MyLiked)
+		authed.GET("/users/me/comments", profileController.MyCommented)
+
+		// 通知
+		authed.GET("/notifications", notifyController.List)
+		authed.GET("/notifications/unread-count", notifyController.UnreadCount)
+		authed.PUT("/notifications/read-all", notifyController.MarkAllRead)
+		authed.PUT("/notifications/:id/read", notifyController.MarkRead)
 	}
 
 	return r

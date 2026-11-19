@@ -27,17 +27,26 @@ type commentService struct {
 	commentRepo repositories.CommentRepository
 	articleRepo repositories.ArticleRepository
 	userRepo    repositories.UserRepository
+	// notifier 可选：为 nil 时不发通知（测试里可以不注入）。
+	notifier NotificationCreator
 }
 
+// NewCommentService 组装评论服务。
+//
+// notifier 作为可选依赖：传 nil 表示不发通知。
+// 这样测试可以不构造通知相关的 mock，也让「评论功能」与「通知功能」
+// 在依赖层面解耦——通知挂了不影响评论。
 func NewCommentService(
 	commentRepo repositories.CommentRepository,
 	articleRepo repositories.ArticleRepository,
 	userRepo repositories.UserRepository,
+	notifier NotificationCreator,
 ) CommentService {
 	return &commentService{
 		commentRepo: commentRepo,
 		articleRepo: articleRepo,
 		userRepo:    userRepo,
+		notifier:    notifier,
 	}
 }
 
@@ -47,23 +56,66 @@ func NewCommentService(
 //  1. 文章必须存在（防止给已删除/不存在的文章评论）
 //  2. 父评论必须存在且未被删除（不能回复一条已删除的评论）
 //  3. 父评论必须属于同一篇文章（防止跨文章挂载）
-//  4. 父评论自身必须是顶级评论（禁止三级嵌套）
+//  4. 被回复的评论必须属于同一篇文章
+//
+// 楼层推导规则（这是「楼内互评」的核心）：
+//   - 没传 ReplyToID 也没传 ParentID  → 新的一楼（顶级评论）
+//   - 只传 ParentID                   → 回复楼主（兼容老用法）
+//   - 传了 ReplyToID                  → 回复楼内某条评论：
+//     ParentID 自动设成它的楼层 ID，因此回复永远落在同一楼里，
+//     楼里不会再起楼。
 func (s *commentService) Create(username string, articleID uint, req dto.CreateCommentRequest) (*dto.CommentResponse, error) {
 	user, err := s.userRepo.FindByUsername(username)
 	if err != nil {
 		return nil, err
 	}
 
-	// 1. 文章存在性
-	if _, err := s.articleRepo.FindByID(articleID); err != nil {
+	article, err := s.articleRepo.FindByID(articleID)
+	if err != nil {
 		if errors.Is(err, repositories.ErrNotFound) {
 			return nil, ErrArticleNotFound
 		}
 		return nil, err
 	}
 
-	// 2/3/4. 回复场景的父评论校验
-	if req.ParentID != nil {
+	var (
+		parentID    *uint
+		replyToID   *uint
+		replyToName string
+		// notifyTarget 被通知的人：回复某人就通知他，否则通知文章作者
+		notifyTarget uint
+	)
+
+	switch {
+	case req.ReplyToID != nil:
+		// 回复楼内某条评论（可能是楼主，也可能是其他人）
+		target, err := s.commentRepo.FindByID(*req.ReplyToID)
+		if err != nil {
+			if errors.Is(err, repositories.ErrNotFound) {
+				return nil, ErrCommentNotFound
+			}
+			return nil, err
+		}
+		if target.DeletedAt.Valid {
+			return nil, ErrCommentNotFound
+		}
+		// 防止跨文章挂载：客户端可以伪造 ID 指向别的文章的评论
+		if target.ArticleID != articleID {
+			return nil, ErrParentMismatch
+		}
+
+		// 关键：楼层 ID = 目标评论的楼层（它自己是楼就用它自己的 ID）
+		floorID := target.ID
+		if target.ParentID != nil {
+			floorID = *target.ParentID
+		}
+		parentID = &floorID
+		replyToID = &target.ID
+		replyToName = target.Author.Username
+		notifyTarget = target.UserID
+
+	case req.ParentID != nil:
+		// 兼容老用法：只传 parent_id 表示回复楼主
 		parent, err := s.commentRepo.FindByID(*req.ParentID)
 		if err != nil {
 			if errors.Is(err, repositories.ErrNotFound) {
@@ -71,34 +123,48 @@ func (s *commentService) Create(username string, articleID uint, req dto.CreateC
 			}
 			return nil, err
 		}
-
-		// 不能回复已删除的评论：否则回复会挂在一个空壳下面
 		if parent.DeletedAt.Valid {
 			return nil, ErrCommentNotFound
 		}
-
-		// 防止跨文章挂载：客户端可以伪造 parent_id 指向别的文章的评论
 		if parent.ArticleID != articleID {
 			return nil, ErrParentMismatch
 		}
-
-		// 只允许两级：父评论必须是顶级评论
+		// 楼里不能再起楼
 		if parent.ParentID != nil {
 			return nil, ErrNestedTooDeep
 		}
+		parentID = &parent.ID
+		notifyTarget = parent.UserID
+
+	default:
+		// 新的一楼
+		notifyTarget = article.UserID
 	}
 
 	comment := &models.Comment{
 		ArticleID: articleID,
 		UserID:    user.ID,
 		Content:   req.Content,
-		ParentID:  req.ParentID,
+		ParentID:  parentID,
+		ReplyToID: replyToID,
 	}
 	if err := s.commentRepo.Create(comment); err != nil {
 		return nil, err
 	}
 
-	resp := s.toResponse(comment, user.Username)
+	// 发通知：回复某人 → reply 通知；评论文章 → comment 通知。
+	// Notify 内部会跳过「自己通知自己」。
+	if s.notifier != nil {
+		notifyType := models.NotifyComment
+		if replyToID != nil {
+			notifyType = models.NotifyReply
+		}
+		articleIDCopy := articleID
+		commentIDCopy := comment.ID
+		s.notifier.Notify(notifyTarget, user.ID, notifyType, &articleIDCopy, &commentIDCopy)
+	}
+
+	resp := s.toResponse(comment, user.Username, replyToName)
 	return &resp, nil
 }
 
@@ -138,13 +204,13 @@ func (s *commentService) List(articleID uint, query dto.CommentListQuery) (*dto.
 		if r.ParentID == nil {
 			continue
 		}
-		grouped[*r.ParentID] = append(grouped[*r.ParentID], s.toResponse(r, r.Author.Username))
+		grouped[*r.ParentID] = append(grouped[*r.ParentID], s.toResponse(r, r.Author.Username, ""))
 	}
 
 	list := make([]dto.CommentResponse, 0, len(topLevel))
 	for i := range topLevel {
 		c := &topLevel[i]
-		item := s.toResponse(c, c.Author.Username)
+		item := s.toResponse(c, c.Author.Username, "")
 		if children, ok := grouped[c.ID]; ok {
 			item.Replies = children
 		}
@@ -200,14 +266,25 @@ func (s *commentService) Delete(username string, commentID uint) error {
 //
 // 已删除的评论：content 置空、deleted=true，但保留 ID/作者/时间，
 // 这样前端能渲染「该评论已删除」的占位，回复不会悬空。
-func (s *commentService) toResponse(comment *models.Comment, authorName string) dto.CommentResponse {
+//
+// replyToName 从关联里取：model 的 ReplyTo 关联在 Preload 后才有值；
+// 新建评论时没有 Preload，由调用方直接传入。
+func (s *commentService) toResponse(comment *models.Comment, authorName, replyToName string) dto.CommentResponse {
 	resp := dto.CommentResponse{
-		ID:         comment.ID,
-		Content:    comment.Content,
-		AuthorID:   comment.UserID,
-		AuthorName: authorName,
-		ParentID:   comment.ParentID,
-		CreatedAt:  comment.CreatedAt,
+		ID:          comment.ID,
+		Content:     comment.Content,
+		AuthorID:    comment.UserID,
+		AuthorName:  authorName,
+		ParentID:    comment.ParentID,
+		ReplyToID:   comment.ReplyToID,
+		ReplyToName: replyToName,
+		CreatedAt:   comment.CreatedAt,
+	}
+
+	// 列表查询时若没显式传 replyToName，尝试从 Preload 的关联里取。
+	// ReplyTo 是被回复的那条评论，它的 Author 才是要显示的名字。
+	if resp.ReplyToName == "" && comment.ReplyTo != nil && comment.ReplyTo.ID != 0 {
+		resp.ReplyToName = comment.ReplyTo.Author.Username
 	}
 
 	if comment.DeletedAt.Valid {

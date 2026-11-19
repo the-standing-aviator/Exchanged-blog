@@ -549,6 +549,100 @@ func (m *mockFollowRepo) CountFollowers(userID uint) (int64, error) {
 	return 0, nil
 }
 
+// ---- NotificationCreator ----
+
+// mockNotifier 记录收到的通知，供测试断言。
+type mockNotifier struct {
+	notifications []mockNotification
+}
+
+type mockNotification struct {
+	RecipientID uint
+	ActorID     uint
+	Type        string
+	ArticleID   *uint
+	CommentID   *uint
+}
+
+func (m *mockNotifier) Notify(recipientID, actorID uint, notifyType string, articleID, commentID *uint) {
+	m.notifications = append(m.notifications, mockNotification{
+		RecipientID: recipientID,
+		ActorID:     actorID,
+		Type:        notifyType,
+		ArticleID:   articleID,
+		CommentID:   commentID,
+	})
+}
+
+// ---- NotificationRepository ----
+
+type mockNotifyRepo struct {
+	items  []models.Notification
+	nextID uint
+}
+
+func newMockNotifyRepo() *mockNotifyRepo {
+	return &mockNotifyRepo{nextID: 1}
+}
+
+func (m *mockNotifyRepo) Create(n *models.Notification) error {
+	n.ID = m.nextID
+	m.nextID++
+	m.items = append(m.items, *n)
+	return nil
+}
+
+func (m *mockNotifyRepo) ListByRecipient(recipientID uint, unreadOnly bool, offset, limit int) ([]models.Notification, int64, error) {
+	var matched []models.Notification
+	for _, n := range m.items {
+		if n.RecipientID != recipientID {
+			continue
+		}
+		if unreadOnly && n.IsRead {
+			continue
+		}
+		matched = append(matched, n)
+	}
+	total := int64(len(matched))
+	if offset >= len(matched) {
+		return []models.Notification{}, total, nil
+	}
+	end := offset + limit
+	if end > len(matched) {
+		end = len(matched)
+	}
+	return matched[offset:end], total, nil
+}
+
+func (m *mockNotifyRepo) CountUnread(recipientID uint) (int64, error) {
+	var count int64
+	for _, n := range m.items {
+		if n.RecipientID == recipientID && !n.IsRead {
+			count++
+		}
+	}
+	return count, nil
+}
+
+func (m *mockNotifyRepo) MarkRead(id, recipientID uint) error {
+	for i := range m.items {
+		if m.items[i].ID == id && m.items[i].RecipientID == recipientID {
+			m.items[i].IsRead = true
+			return nil
+		}
+	}
+	return repositories.ErrNotFound
+}
+
+func (m *mockNotifyRepo) MarkAllRead(recipientID uint) error {
+	for i := range m.items {
+		if m.items[i].RecipientID == recipientID {
+			m.items[i].IsRead = true
+		}
+	}
+	return nil
+}
+
 // ---- ExchangeRateRepository ----
 
 type mockRateRepo struct {

@@ -25,6 +25,10 @@ type NotificationService interface {
 	MarkRead(username string, id uint) error
 	// MarkAllRead 全部标记已读。
 	MarkAllRead(username string) error
+	// Notify 创建一条通知（供其他 service 调用）。
+	// 放在接口里是为了让 router 能把同一个实例既当 NotificationService
+	// 又当 NotificationCreator 注入给 comment/like/follow service。
+	Notify(recipientID, actorID uint, notifyType string, articleID, commentID *uint)
 }
 
 type notificationService struct {

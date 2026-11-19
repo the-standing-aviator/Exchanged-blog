@@ -40,7 +40,7 @@ func (r *commentRepository) Create(comment *models.Comment) error {
 // 导致用户重复删除时拿到 404 而非幂等成功。
 func (r *commentRepository) FindByID(id uint) (*models.Comment, error) {
 	var comment models.Comment
-	if err := r.db.Unscoped().Preload("Author").First(&comment, id).Error; err != nil {
+	if err := r.db.Unscoped().Preload("Author").Preload("ReplyTo.Author").First(&comment, id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
 		}
@@ -70,6 +70,7 @@ func (r *commentRepository) ListTopLevel(articleID uint, offset, limit int) ([]m
 
 	if err := r.db.Unscoped().
 		Preload("Author").
+		Preload("ReplyTo.Author").
 		Where("article_id = ? AND parent_id IS NULL", articleID).
 		Order("created_at DESC").
 		Offset(offset).
@@ -92,6 +93,7 @@ func (r *commentRepository) ListReplies(parentIDs []uint) ([]models.Comment, err
 	var replies []models.Comment
 	if err := r.db.Unscoped().
 		Preload("Author").
+		Preload("ReplyTo.Author").
 		Where("parent_id IN ?", parentIDs).
 		Order("created_at ASC"). // 回复按时间正序，符合对话阅读习惯
 		Find(&replies).Error; err != nil {
