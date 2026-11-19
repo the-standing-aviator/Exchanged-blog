@@ -18,6 +18,8 @@ type CommentRepository interface {
 	ListReplies(parentIDs []uint) ([]models.Comment, error)
 	// Delete 软删除评论。
 	Delete(id uint) error
+	// ListArticleIDsByUser 分页查某人评论过的文章 ID（去重），按最近评论时间倒序。
+	ListArticleIDsByUser(userID uint, offset, limit int) ([]uint, int64, error)
 }
 
 type commentRepository struct {
@@ -108,4 +110,38 @@ func (r *commentRepository) Delete(id uint) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// ListArticleIDsByUser 分页查某人评论过的文章 ID。
+//
+// 用 GROUP BY 去重：同一个人在同一篇文章下可能评论多次，
+// 「我评论过的文章」应该按文章计，不重复出现。
+// MAX(created_at) 取最近一次评论时间用于排序——最近评论过的排前面。
+//
+// 排除已软删除的评论：用户删掉的评论不应再算作「我评论过」。
+func (r *commentRepository) ListArticleIDsByUser(userID uint, offset, limit int) ([]uint, int64, error) {
+	sub := r.db.Model(&models.Comment{}).
+		Select("article_id").
+		Where("user_id = ? AND deleted_at IS NULL", userID).
+		Group("article_id")
+
+	var total int64
+	if err := r.db.Model(&models.Comment{}).
+		Where("user_id = ? AND deleted_at IS NULL", userID).
+		Distinct("article_id").
+		Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var ids []uint
+	if err := r.db.Model(&models.Comment{}).
+		Select("article_id").
+		Where("article_id IN (?)", sub).
+		Group("article_id").
+		Order("MAX(created_at) DESC").
+		Offset(offset).Limit(limit).
+		Pluck("article_id", &ids).Error; err != nil {
+		return nil, 0, err
+	}
+	return ids, total, nil
 }

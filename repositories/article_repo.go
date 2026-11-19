@@ -17,6 +17,11 @@ type ArticleRepository interface {
 	// 用于收藏列表等「先按关联表拿到一批 ID，再取文章完整信息」的场景。
 	FindByIDs(ids []uint) ([]models.Article, error)
 	List(query dto.ArticleListQuery) ([]models.Article, int64, error)
+	// ListByAuthor 分页查某作者的文章，按发布时间倒序。
+	ListByAuthor(authorID uint, offset, limit int) ([]models.Article, int64, error)
+	// ListByIDsOrdered 按给定顺序返回文章，预加载标签与作者。
+	// 用于「我点赞的 / 我评论的」这类先有 ID 顺序、再取详情的场景。
+	ListByIDsOrdered(ids []uint) ([]models.Article, error)
 	// UpdateWithTags 在同一事务内更新文章字段并替换标签关联。
 	UpdateWithTags(article *models.Article, tags []models.Tag) error
 	Delete(id uint) error
@@ -70,6 +75,57 @@ func (r *articleRepository) FindByIDs(ids []uint) ([]models.Article, error) {
 		return nil, err
 	}
 	return articles, nil
+}
+
+// ListByIDsOrdered 按传入的 ids 顺序返回文章。
+//
+// WHERE id IN (?) 不保证返回顺序（SQL 没有 ORDER BY 就没有顺序保证），
+// 所以查完要按 ids 的顺序重排。调用方依赖这个顺序表达「最近点赞在前」之类的语义。
+func (r *articleRepository) ListByIDsOrdered(ids []uint) ([]models.Article, error) {
+	if len(ids) == 0 {
+		return []models.Article{}, nil
+	}
+
+	var found []models.Article
+	if err := r.db.Preload("Tags").Preload("Author").
+		Where("id IN ?", ids).
+		Find(&found).Error; err != nil {
+		return nil, err
+	}
+
+	byID := make(map[uint]models.Article, len(found))
+	for _, a := range found {
+		byID[a.ID] = a
+	}
+
+	ordered := make([]models.Article, 0, len(ids))
+	for _, id := range ids {
+		if a, ok := byID[id]; ok {
+			ordered = append(ordered, a)
+		}
+	}
+	return ordered, nil
+}
+
+// ListByAuthor 分页查某作者的文章。
+// 走 articles.user_id 索引；按创建时间倒序。
+func (r *articleRepository) ListByAuthor(authorID uint, offset, limit int) ([]models.Article, int64, error) {
+	var (
+		articles []models.Article
+		total    int64
+	)
+
+	base := r.db.Model(&models.Article{}).Where("user_id = ?", authorID)
+	if err := base.Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+	if err := base.Preload("Tags").Preload("Author").
+		Order("created_at DESC").
+		Offset(offset).Limit(limit).
+		Find(&articles).Error; err != nil {
+		return nil, 0, err
+	}
+	return articles, total, nil
 }
 
 // List 分页查询文章，支持关键词搜索与标签筛选，返回列表与总数。

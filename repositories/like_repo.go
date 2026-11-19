@@ -31,6 +31,9 @@ type LikeRepository interface {
 	GetCount(articleID uint) (int64, error)
 	// CountByArticle 统计 likes 表的真实行数，用于校验冗余计数是否漂移。
 	CountByArticle(articleID uint) (int64, error)
+	// ListArticleIDsByUser 分页查某人点赞过的文章 ID，按点赞时间倒序。
+	// 只返回 ID，文章详情由调用方批量取——这样分页和取详情互不干扰。
+	ListArticleIDsByUser(userID uint, offset, limit int) ([]uint, int64, error)
 }
 
 type likeRepository struct {
@@ -120,4 +123,28 @@ func (r *likeRepository) CountByArticle(articleID uint) (int64, error) {
 		return 0, err
 	}
 	return count, nil
+}
+
+// ListArticleIDsByUser 分页查某人点赞过的文章 ID。
+//
+// 只查 ID 而不是 JOIN 文章表：分页在 likes 表上做（LIMIT/OFFSET 作用于点赞记录），
+// 再把这一页的 ID 交给调用方批量取详情。
+// 这样分页语义清晰——「我点赞的第 1~10 条」，不会因为 JOIN 产生行数变化。
+func (r *likeRepository) ListArticleIDsByUser(userID uint, offset, limit int) ([]uint, int64, error) {
+	var total int64
+	if err := r.db.Model(&models.Like{}).
+		Where("user_id = ?", userID).
+		Count(&total).Error; err != nil {
+		return nil, 0, err
+	}
+
+	var ids []uint
+	if err := r.db.Model(&models.Like{}).
+		Where("user_id = ?", userID).
+		Order("created_at DESC").
+		Offset(offset).Limit(limit).
+		Pluck("article_id", &ids).Error; err != nil {
+		return nil, 0, err
+	}
+	return ids, total, nil
 }

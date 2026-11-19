@@ -79,6 +79,25 @@ func (m *mockUserRepo) FindByID(id uint) (*models.User, error) {
 	return nil, repositories.ErrNotFound
 }
 
+// UpdateProfile 更新用户名与简介。
+// 与真实实现一致：用户名冲突返回 ErrDuplicateKey。
+func (m *mockUserRepo) UpdateProfile(id uint, username, bio string) error {
+	user, ok := m.byID[id]
+	if !ok {
+		return repositories.ErrNotFound
+	}
+	// 改名撞了别人的用户名
+	if existing, ok := m.users[username]; ok && existing.ID != id {
+		return repositories.ErrDuplicateKey
+	}
+
+	delete(m.users, user.Username)
+	user.Username = username
+	user.Bio = bio
+	m.users[username] = user
+	return nil
+}
+
 // ---- ArticleRepository ----
 
 type mockArticleRepo struct {
@@ -144,6 +163,37 @@ func (m *mockArticleRepo) List(query dto.ArticleListQuery) ([]models.Article, in
 		result = append(result, *article)
 	}
 	return result, int64(len(result)), nil
+}
+
+// ListByAuthor 查某作者的文章。
+func (m *mockArticleRepo) ListByAuthor(authorID uint, offset, limit int) ([]models.Article, int64, error) {
+	matched := make([]models.Article, 0)
+	for _, a := range m.articles {
+		if a.UserID == authorID {
+			matched = append(matched, *a)
+		}
+	}
+	total := int64(len(matched))
+	// 模拟分页
+	if offset >= len(matched) {
+		return []models.Article{}, total, nil
+	}
+	end := offset + limit
+	if end > len(matched) {
+		end = len(matched)
+	}
+	return matched[offset:end], total, nil
+}
+
+// ListByIDsOrdered 按给定 ID 顺序返回文章。
+func (m *mockArticleRepo) ListByIDsOrdered(ids []uint) ([]models.Article, error) {
+	ordered := make([]models.Article, 0, len(ids))
+	for _, id := range ids {
+		if a, ok := m.articles[id]; ok {
+			ordered = append(ordered, *a)
+		}
+	}
+	return ordered, nil
 }
 
 func (m *mockArticleRepo) UpdateWithTags(article *models.Article, tags []models.Tag) error {
@@ -249,6 +299,25 @@ func (m *mockLikeRepo) GetCount(articleID uint) (int64, error) {
 
 func (m *mockLikeRepo) CountByArticle(articleID uint) (int64, error) {
 	return m.counts[articleID], nil
+}
+
+// ListArticleIDsByUser 查某人点赞过的文章 ID，按点赞顺序倒序（后点的在前）。
+func (m *mockLikeRepo) ListArticleIDsByUser(userID uint, offset, limit int) ([]uint, int64, error) {
+	var ids []uint
+	for _, like := range m.likes {
+		if like.UserID == userID {
+			ids = append(ids, like.ArticleID)
+		}
+	}
+	total := int64(len(ids))
+	if offset >= len(ids) {
+		return []uint{}, total, nil
+	}
+	end := offset + limit
+	if end > len(ids) {
+		end = len(ids)
+	}
+	return ids[offset:end], total, nil
 }
 
 // ---- CommentRepository ----
@@ -365,6 +434,31 @@ func (m *mockCommentRepo) Delete(id uint) error {
 	comment.DeletedAt.Time = time.Now()
 	comment.DeletedAt.Valid = true
 	return nil
+}
+
+// ListArticleIDsByUser 查某人评论过的文章 ID（去重，排除已删除的评论）。
+func (m *mockCommentRepo) ListArticleIDsByUser(userID uint, offset, limit int) ([]uint, int64, error) {
+	seen := make(map[uint]struct{})
+	var ids []uint
+	for _, c := range m.comments {
+		if c.UserID != userID || c.DeletedAt.Valid {
+			continue
+		}
+		if _, ok := seen[c.ArticleID]; ok {
+			continue
+		}
+		seen[c.ArticleID] = struct{}{}
+		ids = append(ids, c.ArticleID)
+	}
+	total := int64(len(ids))
+	if offset >= len(ids) {
+		return []uint{}, total, nil
+	}
+	end := offset + limit
+	if end > len(ids) {
+		end = len(ids)
+	}
+	return ids[offset:end], total, nil
 }
 
 // ---- FavoriteRepository ----
