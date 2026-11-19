@@ -304,3 +304,36 @@ footer.site a:hover{color:var(--ink)}
 }
 @media(prefers-reduced-motion:reduce){
   *{transition:none!important;animation:none!important}
+
+/* ===== 顶栏：通知铃铛与红点 ===== */
+.bell{position:relative;display:grid;place-items:center;width:34px;height:34px;color:var(--ink-2)}
+.bell:hover{color:var(--ink)}
+.bell .badge{position:absolute;top:1px;right:0;min-width:16px;height:16px;padding:0 4px;
+  background:var(--accent);color:#f6f4ee;font-size:10.5px;line-height:16px;text-align:center;
+  border-radius:8px;font-style:normal;font-variant-numeric:tabular-nums}
+a.who{text-decoration:none;color:inherit}
+a.who:hover{color:var(--accent)}
+
+/* ===== 个人中心 ===== */
+.profile-head .bio{margin:6px 0 14px;color:var(--ink-2);font-size:14.5px;line-height:1.7}
+.profile-stats{display:flex;gap:26px;margin-top:14px;flex-wrap:wrap}
+.profile-stats div{display:flex;flex-direction:column;gap:2px}
+.profile-stats b{font-family:var(--serif);font-size:21px;font-weight:600;font-variant-numeric:tabular-nums}
+.profile-stats span{font-size:12px;color:var(--ink-3)}
+
+/* ===== 通知列表 ===== */
+.notify{padding:16px 0;border-bottom:1px solid var(--rule-soft)}
+.notify.unread{background:rgba(168,64,42,.035)}
+.notify .n-head{display:flex;flex-wrap:wrap;gap:8px;align-items:baseline;font-size:14px;color:var(--ink-2)}
+.notify .n-head b{color:var(--ink);font-weight:600}
+.notify .n-time{margin-left:auto;font-size:12px;color:var(--ink-3)}
+.notify .n-preview{margin:8px 0 0;font-size:13.5px;color:var(--ink-2);
+  border-left:2px solid var(--rule);padding-left:10px}
+.notify .n-act{display:flex;gap:14px;margin-top:8px;font-size:12px}
+.notify .link-btn{color:var(--ink-3);border-bottom:1px solid var(--rule);padding-bottom:1px}
+.notify .link-btn:hover{color:var(--accent);border-color:var(--accent)}
+
+/* ===== 评论区：楼层与回复标记 ===== */
+.floor-tag{font-size:11px;color:var(--accent);border:1px solid rgba(168,64,42,.35);padding:0 5px}
+.reply-to{font-size:12.5px;color:var(--ink-3)}
+.reply-to b{color:var(--ink-2);font-weight:500}

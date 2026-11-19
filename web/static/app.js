@@ -10,10 +10,34 @@ let MODE = 'detecting'; // live | mock
 const store = {
   token: localStorage.getItem('zili_token') || '',
   username: localStorage.getItem('zili_user') || '',
+  unread: 0,                                  // 未读通知数，驱动顶栏红点
   list: { page: 1, keyword: '', tag: '' },
-  profileTab: 'following',
+  profileTab: 'articles',                     // 个人中心默认页签
   editing: null,
 };
+
+// 未读数轮询。每 30 秒拉一次，比 SSE 简单得多，
+// 且多实例部署时不需要 Redis Pub/Sub。
+const UNREAD_POLL_MS = 30000;
+let unreadTimer = null;
+
+async function refreshUnread() {
+  if (!store.token) { store.unread = 0; return; }
+  try {
+    const d = await api('/notifications/unread-count', { auth: true });
+    const next = d.count || 0;
+    if (next !== store.unread) { store.unread = next; renderMast(currentActiveKey); }
+  } catch (e) { /* 未读数失败静默忽略，不影响主流程 */ }
+}
+
+function startUnreadPolling() {
+  stopUnreadPolling();
+  refreshUnread();
+  unreadTimer = setInterval(refreshUnread, UNREAD_POLL_MS);
+}
+function stopUnreadPolling() {
+  if (unreadTimer) { clearInterval(unreadTimer); unreadTimer = null; }
+}
 
 const view = document.getElementById('view');
 const nav = document.getElementById('nav');
@@ -89,6 +113,10 @@ const MOCK = {
   following: { 1: [2, 3], 2: [1], 3: [1, 2, 4], 4: [1] },
   followers: { 1: [2, 3, 4], 2: [1, 3], 3: [1], 4: [3] },
   likes: new Set(),
+  // 个人简介（离线演示用）
+  bio: { alice: '关注分布式系统与汇率市场', bob: '后端工程师', carol: '', dorian: '' },
+  // 谁点赞过哪些文章（离线演示用）
+  likedBy: { alice: [1, 5], bob: [2, 6], carol: [4], dorian: [] },
   rates: [
     { id: 175, from_currency: 'USD', to_currency: 'SGD', rate: '1.2896', date: nowISO('2026-11-18T08:00:00+08:00') },
     { id: 174, from_currency: 'USD', to_currency: 'CNY', rate: '6.6672', date: nowISO('2026-11-18T08:00:00+08:00') },
@@ -283,6 +311,55 @@ function mockRequest(path, opts = {}) {
     const result = (Number(amount) * Number(r.rate)).toFixed(2);
     return { from_currency: from, to_currency: to, amount: String(amount), rate: r.rate, result, rate_date: r.date };
   }
+  // 个人中心（离线演示：基于 MOCK 数据模拟）
+  if (p === '/users/me' && method === 'GET') {
+    const u = MOCK.users.find(x => x.username === store.username) || MOCK.users[0];
+    return {
+      id: u.id, username: u.username, bio: MOCK.bio[u.username] || '',
+      article_count: MOCK.articles.filter(a => a.author_name === u.username).length,
+      following_count: u.following_count, follower_count: u.follower_count,
+      like_count: MOCK.articles.filter(a => (MOCK.likedBy[u.username] || []).includes(a.id)).length,
+      favorite_count: MOCK.favorites.length,
+      created_at: nowISO('2026-11-01T00:00:00+08:00'),
+    };
+  }
+  if (p === '/users/me' && method === 'PUT') {
+    const b = opts.body || {};
+    if (!b.username || b.username.length < 3) { const e = new Error('用户名需为 3–32 个字符'); e.code = 40000; throw e; }
+    MOCK.bio[b.username] = b.bio || '';
+    return { id: 1, username: b.username, bio: b.bio || '', article_count: 0,
+      following_count: 0, follower_count: 0, like_count: 0, favorite_count: 0,
+      created_at: nowISO('2026-11-01T00:00:00+08:00') };
+  }
+  if (p === '/users/me/articles' || p === '/users/me/likes' ||
+      p === '/users/me/comments' || p === '/users/me/favorites') {
+    let list;
+    if (p === '/users/me/articles') list = MOCK.articles.filter(a => a.author_name === store.username);
+    else if (p === '/users/me/likes') {
+      const ids = MOCK.likedBy[store.username] || [];
+      list = MOCK.articles.filter(a => ids.includes(a.id));
+    } else if (p === '/users/me/comments') {
+      const ids = new Set();
+      Object.values(MOCK.comments).flat().forEach(c => { if (c.author_name === store.username) ids.add(c.id); });
+      list = MOCK.articles.filter(a => MOCK.comments[a.id]);
+    } else {
+      const ids = MOCK.favorites.map(f => f.article_id);
+      list = MOCK.articles.filter(a => ids.includes(a.id));
+    }
+    return pageOf(list.map(a => ({
+      id: a.id, title: a.title, preview: a.preview, likes: a.likes,
+      tags: a.tags, author_name: a.author_name, created_at: a.created_at,
+    })));
+  }
+
+  // 通知（离线演示：空列表）
+  if (p === '/notifications') {
+    return { list: [], total: 0, page, page_size: pageSize, unread_count: 0 };
+  }
+  if (p === '/notifications/unread-count') return { count: 0 };
+  if (p === '/notifications/read-all') return null;
+  if (/^\/notifications\/\d+\/read$/.test(p)) return null;
+
   const err = new Error('演示数据不支持该接口：' + method + ' ' + p);
   err.code = 40400;
   throw err;
@@ -330,8 +407,9 @@ function updateMode() {
   if (p) p.textContent = MODE === 'live' ? '已连接服务器' : (MODE === 'mock' ? '离线示例数据' : '正在连接…');
 }
 function logout(silent) {
-  store.token = ''; store.username = '';
+  store.token = ''; store.username = ''; store.unread = 0;
   localStorage.removeItem('zili_token'); localStorage.removeItem('zili_user');
+  stopUnreadPolling();
   renderMast(); if (!silent) toast('已退出登录');
   openAuth('login');
 }
@@ -345,17 +423,32 @@ const NAV_ITEMS = [
   { key: 'fx', label: '汇率换算', href: '#/fx' },
   { key: 'write', label: '写文章', href: '#/write' },
 ];
+// currentActiveKey 记住当前高亮的导航项，供异步刷新红点时重绘顶栏。
+let currentActiveKey = 'home';
+
 function renderMast(active) {
+  currentActiveKey = active || '';
   nav.innerHTML = NAV_ITEMS.map(i => `<a href="${i.href}" data-key="${i.key}" class="${active === i.key ? 'on' : ''}">${i.label}</a>`).join('');
   const pill = `<span class="status-pill"><i class="dot ${MODE === 'live' ? '' : 'demo'}"></i>${MODE === 'live' ? '在线' : '离线'}</span>`;
-  mastRight.innerHTML = store.username
-    ? `${pill}<span class="who"><span class="avatar">${esc(store.username.slice(0, 1).toUpperCase())}</span>${esc(store.username)}</span><button class="ghost" id="logoutBtn">退出</button>`
-    : `${pill}<button class="ghost" id="loginBtn">登录</button><button class="solid" id="registerBtn">注册</button>`;
-  const lb = document.getElementById('logoutBtn'); if (lb) lb.onclick = () => logout(false);
-  const bl = document.getElementById('loginBtn'); if (bl) bl.onclick = () => openAuth('login');
-  const rb = document.getElementById('registerBtn'); if (rb) rb.onclick = () => openAuth('register');
+
+  if (store.username) {
+    // 头像可点击进入个人中心；铃铛显示未读数红点
+    const badge = store.unread > 0
+      ? `<i class="badge">${store.unread > 99 ? '99+' : store.unread}</i>` : '';
+    mastRight.innerHTML = `${pill}
+      <a class="bell" href="#/notifications" title="通知">${BELL_SVG}${badge}</a>
+      <a class="who" href="#/me" title="个人中心"><span class="avatar">${esc(store.username.slice(0, 1).toUpperCase())}</span>${esc(store.username)}</a>
+      <button class="ghost" id="logoutBtn">退出</button>`;
+    const lb = document.getElementById('logoutBtn'); if (lb) lb.onclick = () => logout(false);
+  } else {
+    mastRight.innerHTML = `${pill}<button class="ghost" id="loginBtn">登录</button><button class="solid" id="registerBtn">注册</button>`;
+    const bl = document.getElementById('loginBtn'); if (bl) bl.onclick = () => openAuth('login');
+    const rb = document.getElementById('registerBtn'); if (rb) rb.onclick = () => openAuth('register');
+  }
   updateMode();
 }
+
+const BELL_SVG = `<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3a5.5 5.5 0 0 0-5.5 5.5v3.2L5 15h14l-1.5-3.3V8.5A5.5 5.5 0 0 0 12 3z"/><path d="M9.6 18a2.4 2.4 0 0 0 4.8 0"/></svg>`;
 
 /* ================= 视图：首页 ================= */
 async function viewHome() {
@@ -554,6 +647,7 @@ async function viewArticle(id) {
 
   // 评论
   let replyTo = null;
+  let replyToName = '';
   const cEl = document.getElementById('cList');
   const replying = document.getElementById('replying');
   const cText = document.getElementById('cText');
@@ -562,25 +656,41 @@ async function viewArticle(id) {
   async function loadComments() {
     try {
       const data = await api('/articles/' + art.id + '/comments?page=1&page_size=10');
-      document.getElementById('cCount').textContent = '共 ' + data.total + ' 条（列表含已删除占位）';
+      document.getElementById('cCount').textContent =
+        data.total > 0 ? `共 ${data.total} 层楼` : '还没有评论';
       cEl.innerHTML = data.list.map(c => `
         <div class="c-item">
-          <div class="c-head"><b>${esc(c.author_name)}</b><span>${fmtDateTime(c.created_at)}</span>${c.deleted ? '<span>已删除</span>' : ''}</div>
+          <div class="c-head"><b>${esc(c.author_name)}</b><span>${fmtDateTime(c.created_at)}</span>${c.deleted ? '<span>已删除</span>' : '<span class="floor-tag">楼主</span>'}</div>
           ${c.deleted ? `<p class="c-body gone">${esc(c.author_name)} 的评论已删除</p>` : `<p class="c-body">${esc(c.content)}</p>`}
           <div class="c-act">
-            ${c.parent_id === null && !c.deleted ? `<button data-reply="${c.id}">回复</button>` : ''}
+            ${c.parent_id === null && !c.deleted ? `<button data-reply="${c.id}" data-name="${esc(c.author_name)}">回复</button>` : ''}
             ${!c.deleted && store.username === c.author_name ? `<button data-del="${c.id}">删除</button>` : ''}
           </div>
           ${(c.replies && c.replies.length) ? `<div class="replies">${c.replies.map(r => `
             <div class="reply">
-              <div class="c-head"><b>${esc(r.author_name)}</b><span>${fmtDateTime(r.created_at)}</span>${r.deleted ? '<span>已删除</span>' : ''}</div>
+              <div class="c-head"><b>${esc(r.author_name)}</b>
+                ${r.reply_to_name && r.reply_to_name !== r.author_name
+                  ? `<span class="reply-to">回复 <b>${esc(r.reply_to_name)}</b></span>` : ''}
+                <span>${fmtDateTime(r.created_at)}</span>${r.deleted ? '<span>已删除</span>' : ''}</div>
               ${r.deleted ? `<p class="c-body gone">${esc(r.author_name)} 的回复已删除</p>` : `<p class="c-body">${esc(r.content)}</p>`}
               <div class="c-act">
+                ${!r.deleted ? `<button data-reply="${r.id}" data-name="${esc(r.author_name)}">回复</button>` : ''}
                 ${!r.deleted && store.username === r.author_name ? `<button data-del="${r.id}">删除</button>` : ''}
               </div>
             </div>`).join('')}</div>` : ''}
         </div>`).join('') || '<p class="empty">还没有评论，写下第一条。</p>';
-      cEl.querySelectorAll('[data-reply]').forEach(b => b.onclick = () => { replyTo = +b.dataset.reply; replying.hidden = false; replying.innerHTML = `<span>正在回复该评论</span><button id="cancelReply">取消</button>`; document.getElementById('cancelReply').onclick = () => { replyTo = null; replying.hidden = true; }; cText.focus(); });
+
+      // 楼内任何一条都能回复，传的是 reply_to_id（不是 parent_id）
+      cEl.querySelectorAll('[data-reply]').forEach(b => b.onclick = () => {
+        replyTo = +b.dataset.reply;
+        replyToName = b.dataset.name || '';
+        replying.hidden = false;
+        replying.innerHTML = `<span>正在回复 <b>${esc(replyToName)}</b></span><button id="cancelReply">取消</button>`;
+        document.getElementById('cancelReply').onclick = () => {
+          replyTo = null; replyToName = ''; replying.hidden = true;
+        };
+        cText.focus();
+      });
       cEl.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
         if (!confirm('删除评论后会留下占位，回复仍然保留。确认？')) return;
         try { await api('/comments/' + b.dataset.del, { method: 'DELETE', auth: true }); toast('已删除'); loadComments(); } catch (e) { toast(e.message, true); }
@@ -592,8 +702,14 @@ async function viewArticle(id) {
     const content = cText.value.trim();
     if (!content) return toast('评论不能为空', true);
     try {
-      await api('/articles/' + art.id + '/comments', { method: 'POST', body: { content, ...(replyTo ? { parent_id: replyTo } : {}) }, auth: true });
-      cText.value = ''; document.getElementById('cNum').textContent = '0'; replyTo = null; replying.hidden = true; toast('已发表'); loadComments();
+      // 传 reply_to_id：服务端会自动推导所在楼层，
+      // 保证「楼里不再起楼」——回复楼内任何一条都落在同一楼。
+      const body = { content };
+      if (replyTo) body.reply_to_id = replyTo;
+      await api('/articles/' + art.id + '/comments', { method: 'POST', body, auth: true });
+      cText.value = ''; document.getElementById('cNum').textContent = '0';
+      replyTo = null; replyToName = ''; replying.hidden = true;
+      toast('已发表'); loadComments();
     } catch (e) { toast(e.message, true); }
   };
   loadComments();
@@ -747,6 +863,222 @@ async function viewProfile(id) {
   loadPeople(store.profileTab);
 }
 
+/* ================= 视图：个人中心（自己） ================= */
+// 六个页签对应的接口与说明。抽成配置，避免六段几乎相同的代码。
+const ME_TABS = [
+  { key: 'articles', label: '我的文章', api: '/users/me/articles', hint: '按发布时间倒序' },
+  { key: 'likes', label: '我的点赞', api: '/users/me/likes', hint: '按点赞时间倒序' },
+  { key: 'comments', label: '我的评论', api: '/users/me/comments', hint: '按最近评论时间倒序，同一篇文章只出现一次' },
+  { key: 'favorites', label: '我的收藏', api: '/users/me/favorites', hint: '仅自己可见' },
+];
+
+async function viewMe() {
+  if (!store.username) { openAuth('login', '请先登录'); location.hash = '#/'; return; }
+  renderMast('');
+
+  view.innerHTML = `<div class="wrap profile"><div id="me"><p class="empty">读取中…</p></div>
+    <aside class="rail">
+      <div class="card"><h4>关于个人中心<small>仅自己可见</small></h4>
+      <p class="note" style="margin:0">这里能看到你发布的文章、点过赞和评论过的文章、收藏的内容，以及关注与粉丝。修改用户名后，历史文章与评论会自动显示新名字。</p></div>
+    </aside></div>`;
+
+  let me;
+  try { me = await api('/users/me', { auth: true }); }
+  catch (e) { document.getElementById('me').innerHTML = `<p class="empty">${esc(e.message)}</p>`; return; }
+
+  document.getElementById('me').innerHTML = `
+    <div class="profile-head">
+      <div>
+        <h1>${esc(me.username)}</h1>
+        <p class="bio" id="meBio">${me.bio ? esc(me.bio) : '还没有填写个人简介'}</p>
+        <div class="profile-stats">
+          <div><b>${me.article_count}</b><span>文章</span></div>
+          <div><b>${me.following_count}</b><span>关注</span></div>
+          <div><b>${me.follower_count}</b><span>粉丝</span></div>
+          <div><b>${me.like_count}</b><span>点赞</span></div>
+          <div><b>${me.favorite_count}</b><span>收藏</span></div>
+        </div>
+      </div>
+      <button class="ghost" id="editProfileBtn">编辑资料</button>
+    </div>
+
+    <div id="editPanel" hidden>
+      <div class="field"><label for="meName">用户名</label>
+        <input id="meName" type="text" value="${esc(me.username)}" placeholder="3–32 个字符">
+        <div class="tip">改名后，你过去发布的文章与评论会自动显示新名字。</div></div>
+      <div class="field"><label for="meBioInput">个人简介</label>
+        <input id="meBioInput" type="text" value="${esc(me.bio)}" placeholder="一句话介绍自己，最多 200 字"></div>
+      <div class="row2" style="margin-bottom:18px">
+        <button class="solid" id="saveProfile">保存</button>
+        <button class="ghost" id="cancelProfile">取消</button>
+      </div>
+    </div>
+
+    <div class="tabs" id="meTabs">
+      ${ME_TABS.map(t => `<button data-tab="${t.key}" class="${store.profileTab === t.key ? 'on' : ''}">${t.label}</button>`).join('')}
+      <button data-tab="following" class="${store.profileTab === 'following' ? 'on' : ''}">我的关注</button>
+      <button data-tab="followers" class="${store.profileTab === 'followers' ? 'on' : ''}">我的粉丝</button>
+    </div>
+    <div id="meList"><p class="empty">读取中…</p></div>`;
+
+  // 编辑资料
+  const panel = document.getElementById('editPanel');
+  document.getElementById('editProfileBtn').onclick = () => { panel.hidden = !panel.hidden; };
+  document.getElementById('cancelProfile').onclick = () => { panel.hidden = true; };
+  document.getElementById('saveProfile').onclick = async () => {
+    const username = document.getElementById('meName').value.trim();
+    const bio = document.getElementById('meBioInput').value.trim();
+    if (username.length < 3 || username.length > 32) return toast('用户名需为 3–32 个字符', true);
+    if (bio.length > 200) return toast('简介最多 200 字', true);
+    try {
+      const updated = await api('/users/me', { method: 'PUT', auth: true, body: { username, bio } });
+      // 改名后本地保存的用户名要同步，否则「我的文章」判断会失准
+      store.username = updated.username;
+      localStorage.setItem('zili_user', updated.username);
+      toast('已保存');
+      viewMe();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  // 页签
+  document.querySelectorAll('#meTabs button').forEach(b => b.onclick = () => {
+    store.profileTab = b.dataset.tab;
+    document.querySelectorAll('#meTabs button').forEach(x => x.classList.toggle('on', x === b));
+    loadMeTab(b.dataset.tab);
+  });
+  loadMeTab(store.profileTab);
+}
+
+async function loadMeTab(tab) {
+  const box = document.getElementById('meList');
+  box.innerHTML = '<p class="empty">读取中…</p>';
+
+  if (tab === 'following' || tab === 'followers') {
+    const data = await api('/users/me/' + tab + '?page=1&page_size=10', { auth: true })
+      .catch(() => ({ list: [] }));
+    box.innerHTML = data.list.length ? data.list.map(p => `
+      <div class="person">
+        <div class="id"><span class="avatar">${esc(p.username.slice(0, 1).toUpperCase())}</span>
+          <div><div class="nm"><a href="#/user/${p.id}">${esc(p.username)}</a></div>
+          <div class="sm">${tab === 'followers' ? '关注了你' : '你关注的人'} · ${fmtDate(p.followed_at)}</div></div></div>
+        <a class="ghost" href="#/user/${p.id}">查看主页</a>
+      </div>`).join('') : `<p class="empty">${tab === 'followers' ? '还没有粉丝。' : '还没有关注任何人。'}</p>`;
+    return;
+  }
+
+  const conf = ME_TABS.find(t => t.key === tab);
+  if (!conf) return;
+
+  const data = await api(conf.api + '?page=1&page_size=10', { auth: true })
+    .catch(e => { box.innerHTML = `<p class="empty">${esc(e.message)}</p>`; return null; });
+  if (!data) return;
+
+  if (!data.list.length) {
+    const emptyText = {
+      articles: '还没有发表文章。',
+      likes: '还没有点赞过文章。',
+      comments: '还没有评论过文章。',
+      favorites: '还没有收藏文章。',
+    }[tab];
+    box.innerHTML = `<p class="empty">${emptyText}</p>`;
+    return;
+  }
+
+  box.innerHTML = `<p class="note" style="margin:0 0 10px">共 ${data.total} 篇 · ${conf.hint}</p>` +
+    data.list.map(a => `
+      <article class="row">
+        <div class="stamp"><b>${fmtDateShort(a.favorited_at || a.created_at)}</b></div>
+        <div><h3><a href="#/article/${a.id}">${esc(a.title)}</a></h3>
+        <p class="preview">${esc(a.preview || '（无摘要）')}</p>
+        <div class="meta"><span>${esc(a.author_name)}</span>${a.tags.map(t => `<span class="tag">${esc(t)}</span>`).join('')}</div></div>
+        <div class="right"><div class="likes">${a.likes}</div><span>次赞</span></div>
+      </article>`).join('');
+}
+
+/* ================= 视图：通知中心 ================= */
+async function viewNotifications() {
+  if (!store.username) { openAuth('login', '请先登录'); location.hash = '#/'; return; }
+  renderMast('');
+
+  view.innerHTML = `<div class="wrap profile"><div>
+    <div class="section-head"><h2>通知</h2><small id="notifyCount"></small></div>
+    <div class="tools" style="padding:12px 0">
+      <button class="chip on" data-only="0">全部</button>
+      <button class="chip" data-only="1">未读</button>
+      <button class="ghost" id="readAllBtn" style="margin-left:auto">全部标记已读</button>
+    </div>
+    <div id="notifyList"><p class="empty">读取中…</p></div>
+  </div>
+  <aside class="rail"><div class="card"><h4>关于通知<small>每 30 秒刷新</small></h4>
+    <p class="note" style="margin:0">有人评论你的文章、回复你的评论、点赞你的文章或关注你时，会在这里看到。顶栏的铃铛会显示未读数。</p></div></aside></div>`;
+
+  let unreadOnly = false;
+
+  const load = async () => {
+    const qs = new URLSearchParams({ page: 1, page_size: 20 });
+    if (unreadOnly) qs.set('unread_only', '1');
+    try {
+      const d = await api('/notifications?' + qs.toString(), { auth: true });
+      document.getElementById('notifyCount').textContent =
+        d.unread_count > 0 ? `${d.unread_count} 条未读` : '全部已读';
+
+      // 同步顶栏红点
+      if (d.unread_count !== store.unread) { store.unread = d.unread_count; renderMast(''); }
+
+      document.getElementById('notifyList').innerHTML = d.list.length ? d.list.map(n => `
+        <div class="notify ${n.read ? '' : 'unread'}" data-id="${n.id}">
+          <div class="n-head">
+            <b>${esc(n.actor_name)}</b>
+            <span>${notifyText(n)}</span>
+            <span class="n-time">${fmtDateTime(n.created_at)}</span>
+          </div>
+          ${n.comment_preview ? `<p class="n-preview">「${esc(n.comment_preview)}」</p>` : ''}
+          <div class="n-act">
+            ${n.article_id ? `<a class="link-btn" href="#/article/${n.article_id}">查看原文</a>` : ''}
+            ${n.read ? '' : `<button class="link-btn" data-read="${n.id}">标为已读</button>`}
+          </div>
+        </div>`).join('') : '<p class="empty">暂时没有通知。</p>';
+
+      document.querySelectorAll('[data-read]').forEach(b => b.onclick = async (ev) => {
+        ev.stopPropagation();
+        try {
+          await api('/notifications/' + b.dataset.read + '/read', { method: 'PUT', auth: true });
+          load();
+        } catch (e) { toast(e.message, true); }
+      });
+    } catch (e) {
+      document.getElementById('notifyList').innerHTML = `<p class="empty">${esc(e.message)}</p>`;
+    }
+  };
+
+  document.querySelectorAll('.tools .chip').forEach(b => b.onclick = () => {
+    document.querySelectorAll('.tools .chip').forEach(x => x.classList.toggle('on', x === b));
+    unreadOnly = b.dataset.only === '1';
+    load();
+  });
+  document.getElementById('readAllBtn').onclick = async () => {
+    try {
+      await api('/notifications/read-all', { method: 'PUT', auth: true });
+      toast('已全部标记为已读');
+      load();
+    } catch (e) { toast(e.message, true); }
+  };
+
+  load();
+}
+
+// notifyText 把通知类型翻译成一句人话。
+function notifyText(n) {
+  const t = n.article_title ? `《${esc(n.article_title)}》` : '';
+  switch (n.type) {
+    case 'comment': return `评论了你的文章${t}`;
+    case 'reply': return `回复了你的评论${t}`;
+    case 'like': return `点赞了你的文章${t}`;
+    case 'follow': return '关注了你';
+    default: return '有新动态';
+  }
+}
+
 /* ================= 视图：汇率 ================= */
 async function viewFx() {
   renderMast('fx');
@@ -847,6 +1179,7 @@ document.getElementById('authSubmit').onclick = async (e) => {
     localStorage.setItem('zili_token', d.token); localStorage.setItem('zili_user', username);
     document.getElementById('authDialog').close();
     toast(authMode === 'register' ? '注册成功，已登录' : '已登录');
+    startUnreadPolling();   // 登录后开始轮询未读数
     route();
   } catch (err) { fail(err.message); }
 };
@@ -897,11 +1230,15 @@ async function route() {
   if (seg[0] === 'write') return viewWrite(null);
   if (seg[0] === 'favorites') return viewFavorites();
   if (seg[0] === 'user') return viewProfile(seg[1]);
+  if (seg[0] === 'me') return viewMe();
+  if (seg[0] === 'notifications') return viewNotifications();
   if (seg[0] === 'fx') return viewFx();
   location.hash = '#/';
 }
 window.addEventListener('hashchange', route);
 window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('apiBase').value = BASE;
+  // 已登录时启动未读数轮询，刷新页面后红点也能恢复
+  if (store.token) startUnreadPolling();
   route();
 });
