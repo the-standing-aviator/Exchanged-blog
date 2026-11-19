@@ -7,6 +7,7 @@ import (
 	"exchangeapp/middleware"
 	"exchangeapp/repositories"
 	"exchangeapp/services"
+	"exchangeapp/web"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,10 +24,19 @@ import (
 func SetupRouter() *gin.Engine {
 	r := gin.Default()
 
+	pageController := controllers.NewPageController()
+
 	// Swagger UI：http://localhost:3000/swagger/index.html
 	// 只在开发/演示环境暴露。生产环境应通过配置关闭或加访问限制，
 	// 因为 API 文档会暴露所有接口结构，是攻击者的侦察信息源。
 	r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+
+	// 前端静态资源。路径 /static/app.css 命中 embed 里的 static/app.css。
+	r.StaticFS("/static", web.StaticFS)
+
+	// 前端首页。前端用 hash 路由（#/article/1），
+	// 所有页面请求都落到同一个 HTML 外壳，由 JS 决定渲染什么。
+	r.GET("/", pageController.Index)
 
 	// ---- 依赖装配 ----
 	userRepo := repositories.NewUserRepository(global.Db)
