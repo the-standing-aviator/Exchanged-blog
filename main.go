@@ -46,6 +46,18 @@ func main() {
 		gin.SetMode(gin.ReleaseMode)
 	}
 
+	// 日志落盘 + 轮转。放在配置加载之前，这样配置阶段的错误也能被记录。
+	// 日志目录可通过 LOG_DIR 覆盖，容器里通常挂载到 /app/logs。
+	logDir := os.Getenv("LOG_DIR")
+	if logDir == "" {
+		logDir = "./logs"
+	}
+	closeLogger, err := config.InitLogger(logDir)
+	if err != nil {
+		log.Fatalf("init logger failed: %v", err)
+	}
+	defer closeLogger()
+
 	config.InitConfig()
 
 	// 2. 装配路由（内部会启动汇率定时拉取任务）

@@ -27,3 +27,6 @@ dist/
 Dockerfile
 docker-compose.yml
 .dockerignore
+
+# 日志目录（运行时生成，不进镜像）
+logs/

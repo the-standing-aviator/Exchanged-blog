@@ -88,7 +88,8 @@ func SetupRouter() *gin.Engine {
 	fetcher.NewRateFetcher(rateRepo, time.Hour).Start()
 
 	// ---- 公开路由 ----
-	api := r.Group("/api")
+	// 全局请求体限制 1MB：足够放几万字的文章，同时挡住恶意大包。
+	api := r.Group("/api", middleware.MaxBodySize(1<<20))
 	{
 		// 认证接口加严格限流：这两个接口是暴力破解和批量注册的主要目标。
 		// 每 IP 每分钟 10 次——正常用户不可能一分钟登录 10 次以上，

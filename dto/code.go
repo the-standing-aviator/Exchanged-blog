@@ -12,6 +12,7 @@ const (
 	CodeForbidden       = 40300 // 已登录但无权操作
 	CodeNotFound        = 40400 // 资源不存在
 	CodeConflict        = 40900 // 资源冲突（如用户名已占用）
+	CodePayloadTooLarge = 41300 // 请求体过大
 	CodeTooManyRequests = 42900 // 请求过于频繁（触发限流）
 	CodeInternal        = 50000 // 服务器内部错误
 )
