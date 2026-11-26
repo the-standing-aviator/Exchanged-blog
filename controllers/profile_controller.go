@@ -141,3 +141,55 @@ func parsePaging(ctx *gin.Context) (int, int) {
 	_ = ctx.ShouldBindQuery(&q)
 	return q.Page, q.PageSize
 }
+
+// MyFollowing 我的关注
+//
+//	@Summary		我关注的人
+//	@Tags			个人中心
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			page		query		int	false	"页码"
+//	@Param			page_size	query		int	false	"每页条数"
+//	@Success		200			{object}	dto.Response{data=dto.FollowListResponse}
+//	@Failure		401			{object}	dto.Response	"未登录"
+//	@Router			/users/me/following [get]
+func (c *ProfileController) MyFollowing(ctx *gin.Context) {
+	var query dto.FollowListQuery
+	if err := ctx.ShouldBindQuery(&query); err != nil {
+		respondBindError(ctx, err)
+		return
+	}
+
+	resp, err := c.profileService.MyFollowing(ctx.GetString("username"), query)
+	if err != nil {
+		respondError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusOK, dto.OK(resp))
+}
+
+// MyFollowers 我的粉丝
+//
+//	@Summary		我的粉丝
+//	@Tags			个人中心
+//	@Produce		json
+//	@Security		BearerAuth
+//	@Param			page		query		int	false	"页码"
+//	@Param			page_size	query		int	false	"每页条数"
+//	@Success		200			{object}	dto.Response{data=dto.FollowListResponse}
+//	@Failure		401			{object}	dto.Response	"未登录"
+//	@Router			/users/me/followers [get]
+func (c *ProfileController) MyFollowers(ctx *gin.Context) {
+	var query dto.FollowListQuery
+	if err := ctx.ShouldBindQuery(&query); err != nil {
+		respondBindError(ctx, err)
+		return
+	}
+
+	resp, err := c.profileService.MyFollowers(ctx.GetString("username"), query)
+	if err != nil {
+		respondError(ctx, err)
+		return
+	}
+	ctx.JSON(http.StatusOK, dto.OK(resp))
+}

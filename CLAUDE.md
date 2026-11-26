@@ -25,6 +25,13 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 
 **前端**：`web/` 目录，用 `html/template` + `go:embed` 托管单页应用，访问 `http://localhost:3000/` 即可。前端与后端同源，无需 CORS。
 
+**阶段 5（功能扩展）**：个人中心、通知系统、楼内互评
+- 模型：`users.bio`、`comments.reply_to_id`、新建 `notifications` 表
+- 新增 10 个接口（个人中心 5 个 + 通知 4 个 + 我的收藏已在阶段 2）
+- 评论支持楼内互评：`parent_id` 决定楼层（服务端推导），`reply_to_id` 决定回复对象（客户端指定）
+- 通知轮询（30 秒），四类：comment / reply / like / follow
+- **未完成**：like/follow 尚未触发通知
+
 **用户待办**：
 1. 启动 Docker Desktop 后执行 `docker compose up -d --build` 验证镜像构建
 2. 轮换曾泄露到 git 历史的数据库密码（`ALTER USER`）

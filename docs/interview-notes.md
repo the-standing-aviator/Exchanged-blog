@@ -1300,8 +1300,191 @@ repo.Create(alice, article1)          // 后收藏早发布的
 
 ---
 
-## 40. 待补充（随开发进度更新）
+## 41. 楼中楼评论：扁平化 + 引用的设计
 
-- Docker 多阶段构建（阶段 4）
-- CI 流水线（阶段 4）
-- Swagger 文档（阶段 4）
+**需求**：一个评论区可以有多个楼层，楼里不能起楼，但层与层之间可以互相回复。
+
+**常见错误做法：用 parent_id 做无限嵌套**
+
+```go
+type Comment struct {
+    ParentID *uint   // 指向父评论
+}
+```
+
+问题：
+- 查询要递归（MySQL 8 递归 CTE 或闭包表）
+- 前端要处理无限缩进，移动端屏幕不够
+- 删除中间层会产生孤儿链
+
+**本项目的做法：两个字段分工**
+
+| 字段 | 作用 | 谁决定 |
+|------|------|--------|
+| `parent_id` | 属于哪一楼 | **服务端推导** |
+| `reply_to_id` | 回复楼里哪一条 | 客户端指定 |
+
+**服务端的推导逻辑**：
+
+```go
+floorID := target.ID
+if target.ParentID != nil {
+    floorID = *target.ParentID   // 回复的是回复 → 取它所属的楼层
+}
+comment.ParentID = &floorID
+```
+
+所以无论回复楼里第几层，`parent_id` 永远指向同一个顶级评论——**楼层不会嵌套，这是结构上的保证，不是靠校验拦截。**
+
+**实测数据**
+
+```
+1F  id=1  parent=NULL  reply_to=NULL   alice
+    id=2  parent=1     reply_to=1      bob 回复 alice
+    id=3  parent=1     reply_to=2      alice 回复 bob
+```
+
+所有回复都在同一楼（`parent_id=1`），`reply_to_id` 记录回复对象。
+
+**面试怎么答**
+> 「评论我做的是楼中楼，但没用无限嵌套的 parent_id，而是两个字段分工：`parent_id` 表示属于哪一楼，由服务端推导；`reply_to_id` 表示回复楼里哪一条，由客户端指定。所以无论回复楼里第几层，`parent_id` 都指向同一个顶级评论，楼层永远不会嵌套。这样查询只需要两次 SQL（查顶级评论 + 按 parent_id 批量查回复），前端也只需要渲染一层缩进。如果是无限嵌套，就得用递归 CTE 或闭包表，查询复杂度和移动端展示都是问题。」
+
+---
+
+## 42. GORM 自关联的外键陷阱
+
+**问题**：给评论加「回复了哪条评论」的关联。
+
+**错误写法**
+
+```go
+ReplyToID *uint `gorm:"index"`
+ReplyTo   *User `gorm:"foreignKey:ReplyToID"`   // ❌ 类型是 User
+```
+
+GORM 按字段类型推断关联目标，建出：
+
+```sql
+FOREIGN KEY (reply_to_id) REFERENCES users(id)   -- ❌ 应该是 comments
+```
+
+插入 `reply_to_id=5` 时，MySQL 去 `users` 表找 id=5，找不到就报 `violates foreign key constraint`。
+
+**正确写法**
+
+```go
+ReplyTo *Comment `gorm:"foreignKey:ReplyToID"`   // ✅ 指向自己这张表
+```
+
+**这个 bug 特别隐蔽**：开发时 `reply_to_id=1` 恰好对应 alice（user id 也是 1），第一次测试能成功；等评论 ID 涨到 3、5 而用户只有 1、2 时才开始报错。
+
+**面试怎么答**
+> 「用 GORM 做自关联时踩过一个坑：给评论加『回复了哪条评论』的字段，我写成了 `ReplyTo *User`，GORM 按字段类型推断，建出了 `reply_to_id REFERENCES users(id)` 的外键——但实际存的是评论 ID。插入时 MySQL 去用户表找不到对应 ID 就报外键错误。改成 `ReplyTo *Comment` 才对。教训是 ORM 的约定推断错了不会有编译错误，只在运行时炸，而且测试数据 ID 恰好对齐时会被掩盖。」
+
+**追问：怎么发现这种问题？**
+> 「看建表语句。`SHOW CREATE TABLE` 能直接看到外键指向哪张表，比读代码可靠。」
+
+---
+
+## 43. 通知系统：轮询 vs 实时推送
+
+**三种方案对比**
+
+| 方案 | 延迟 | 复杂度 | 多实例 |
+|------|------|--------|--------|
+| **轮询（本项目）** | ≤30 秒 | 极低 | 无问题 |
+| SSE | 毫秒级 | 中（连接管理、心跳、重连） | 需 Redis Pub/Sub |
+| WebSocket | 毫秒级 | 高（双向、协议升级） | 需 Redis Pub/Sub |
+
+**本项目的选择理由**
+
+通知不是强实时需求——用户不会盯着页面等通知。30 秒延迟完全可接受，而轮询：
+
+- 无状态，服务重启不影响
+- 多实例部署天然正确（每个实例都能查库）
+- 前端代码就三行（`setInterval` + `fetch`）
+
+**前端实现**
+
+```js
+const UNREAD_POLL_MS = 30000;
+async function refreshUnread() {
+    const d = await api('/notifications/unread-count', { auth: true });
+    if (d.count !== store.unread) {          // 只在变化时重绘
+        store.unread = d.count;
+        renderMast(currentActiveKey);         // 保留导航高亮
+    }
+}
+```
+
+**两个细节**：
+- **只在数值变化时重绘** —— 避免每 30 秒无谓重建 DOM
+- **失败静默忽略** —— 未读数拉不到不该弹错误提示干扰用户
+
+**面试怎么答**
+> 「通知我用轮询，30 秒一次。因为通知不是强实时需求，用户不会盯着页面等。轮询无状态、多实例天然正确、前端代码几行就够。SSE 或 WebSocket 延迟低，但要处理连接管理、心跳、重连，多实例还要 Redis Pub/Sub，成本高很多。我的原则是：先做简单的，等真有实时性需求再升级。」
+
+**追问：轮询会不会浪费资源？**
+> 「会，但可控。未读数是一个 COUNT 查询，走 `(recipient_id, is_read)` 联合索引，成本很低。而且我只在登录状态下轮询，登出就停。如果用户量大，可以改成『有通知时才推送』——比如用长轮询（long polling），请求挂起 30 秒，有数据立即返回，没数据超时返回。」
+
+---
+
+## 44. 通知的失败处理：不能拖垮主流程
+
+**问题**：用户发表评论成功后，要给他文章的作者发通知。如果通知写库失败怎么办？
+
+**错误做法**
+
+```go
+if err := s.commentRepo.Create(comment); err != nil {
+    return nil, err
+}
+if err := s.notifyRepo.Create(notification); err != nil {
+    return nil, err   // ❌ 评论已成功，却因为通知失败返回错误
+}
+```
+
+用户看到「评论失败」，但评论其实已经写进数据库了——**这是最糟的体验**。
+
+**本项目的做法**
+
+```go
+// 1. 先写评论（核心路径，失败要报错）
+if err := s.commentRepo.Create(comment); err != nil {
+    return nil, err
+}
+
+// 2. 异步发通知（非核心路径，失败只记日志）
+go func() {
+    if err := s.notifyRepo.Create(notification); err != nil {
+        log.Printf("[warn] create notification failed: %v", err)
+    }
+}()
+```
+
+**两个决策叠加**：
+
+| 决策 | 理由 |
+|------|------|
+| **异步** | 通知晚几百毫秒无所谓，没必要让用户等 |
+| **失败只记日志** | 通知是锦上添花，不能因为它失败让核心功能报错 |
+
+**这和缓存删除失败的处理是同一个思路**：
+
+```go
+// 点赞成功后删缓存
+if err := s.rdb.Del(key).Err(); err != nil {
+    log.Printf("[warn] redis del failed: %v", err)   // 只记日志
+}
+```
+
+**面试怎么答**
+> 「通知这类附加功能，失败处理要格外小心。我的做法是异步写库 + 失败只记日志：评论先落库（核心路径，失败要报错），然后 goroutine 去写通知，写失败只打日志。因为让用户看到『评论失败』但实际评论已经存进数据库了，是最糟的体验。这个思路和缓存删除失败只记日志是一样的——非核心路径的失败不应该拖垮核心流程。」
+
+---
+
+## 45. 待补充（随开发进度更新）
+
+- Docker 多阶段构建（已完成，见 architecture 第 11 章）
+- CI 流水线（已完成）
+- 通知的单元测试（待补）

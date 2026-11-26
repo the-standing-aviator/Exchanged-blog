@@ -175,6 +175,15 @@ User 1 ──< Like            （点赞关系，阶段 2）
 | GET | /api/users/:id/following | 否 | 关注列表 | 2 ✅ |
 | GET | /api/users/:id/followers | 否 | 粉丝列表 | 2 ✅ |
 | GET | /api/users/:id | 可选 | 用户主页 | 2 ✅ |
+| GET | /api/users/me | 是 | 我的完整资料（含统计） | 5 ✅ |
+| PUT | /api/users/me | 是 | 修改用户名与简介 | 5 ✅ |
+| GET | /api/users/me/articles | 是 | 我发布的文章 | 5 ✅ |
+| GET | /api/users/me/likes | 是 | 我点赞过的文章 | 5 ✅ |
+| GET | /api/users/me/comments | 是 | 我评论过的文章 | 5 ✅ |
+| GET | /api/notifications | 是 | 我的通知（含未读数） | 5 ✅ |
+| GET | /api/notifications/unread-count | 是 | 未读通知数 | 5 ✅ |
+| PUT | /api/notifications/:id/read | 是 | 标记单条已读 | 5 ✅ |
+| PUT | /api/notifications/read-all | 是 | 全部标记已读 | 5 ✅ |
 | POST | /api/articles/:id/favorite | 是 | 收藏（幂等） | 2 ✅ |
 | DELETE | /api/articles/:id/favorite | 是 | 取消收藏（幂等） | 2 ✅ |
 | GET | /api/articles/:id/favorite | 是 | 查询收藏状态 | 2 ✅ |
@@ -947,3 +956,136 @@ web/
 | 无构建步骤 | 没有压缩、没有 Tree-shaking，`app.js` 约 57KB |
 | 无组件化 | 视图用模板字符串拼接，复杂页面维护成本高 |
 | 标签栏依赖当前页 | 后端未提供 `/tags` 接口，标签栏只能从当前页文章提取（已做缓存避免翻页时跳动） |
+
+## 12. 楼中楼评论与通知系统（阶段 5）
+
+### 12.1 评论楼层结构
+
+```
+1F  id=1  parent_id=NULL  reply_to_id=NULL   ← 楼主
+    id=2  parent_id=1     reply_to_id=1      ← bob 回复楼主
+    id=3  parent_id=1     reply_to_id=2      ← alice 回复 bob（同一楼内）
+    id=4  parent_id=1     reply_to_id=3      ← 继续在同一楼内互评
+```
+
+**两个字段的分工**
+
+| 字段 | 含义 | 谁决定 |
+|------|------|--------|
+| `parent_id` | 属于哪一楼 | **服务端推导** |
+| `reply_to_id` | 回复楼里哪一条 | 客户端指定 |
+
+**服务端的楼层推导逻辑**
+
+```go
+floorID := target.ID
+if target.ParentID != nil {
+    floorID = *target.ParentID   // 回复的是回复 → 取它所属的楼层
+}
+comment.ParentID = &floorID
+```
+
+**关键性质**：无论回复楼里第几层，`parent_id` 永远指向同一个顶级评论。**「楼里不能再起楼」是结构上的保证，不靠校验拦截。**
+
+**API 用法**
+
+```json
+// 新开一楼
+{"content": "这是第一楼"}
+
+// 回复楼内任意一条（楼主或楼里的回复）
+{"content": "我同意", "reply_to_id": 2}
+```
+
+客户端**只需传 `reply_to_id`**，服务端自动推导 `parent_id`。
+
+**列表查询仍是 3 次 SQL**
+
+```
+1. COUNT 顶级评论总数（不含已删除）
+2. 查一页顶级评论（Unscoped，含占位）
+3. WHERE parent_id IN (?) 批量查这一页所有回复
+   + Preload("Author") + Preload("ReplyTo.Author")
+```
+
+### 12.2 通知系统
+
+**数据模型**
+
+| 字段 | 类型 | 说明 |
+|------|------|------|
+| id | bigint unsigned | PK |
+| recipient_id | bigint unsigned | 收件人（索引 priority:1） |
+| is_read | bool | 是否已读（索引 priority:2） |
+| created_at | datetime(3) | 创建时间（索引 priority:2，配合 recipient_id） |
+| actor_id | bigint unsigned | 触发者 |
+| type | varchar(16) | comment / reply / like / follow |
+| article_id | bigint unsigned | 关联文章（可空） |
+| comment_id | bigint unsigned | 关联评论（可空） |
+
+**两个联合索引覆盖两个高频查询**
+
+| 索引 | 服务的查询 |
+|------|-----------|
+| `(recipient_id, is_read)` | 未读数 COUNT |
+| `(recipient_id, created_at)` | 通知列表 + 排序 |
+
+**触发时机**
+
+| 动作 | 通知类型 | 收件人 |
+|------|---------|--------|
+| 评论文章 | `comment` | 文章作者 |
+| 回复评论 | `reply` | 被回复者 |
+| 点赞文章 | `like` | 文章作者（待接入） |
+| 关注 | `follow` | 被关注者（待接入） |
+
+**推送方式：轮询**
+
+```
+前端 setInterval(30s) → GET /notifications/unread-count → 更新红点
+```
+
+选择轮询而非 SSE/WebSocket 的理由：无状态、多实例天然正确、前端代码三行。通知不是强实时需求，30 秒延迟可接受。
+
+**失败处理原则**
+
+```go
+// 核心路径：失败要报错
+if err := commentRepo.Create(comment); err != nil { return nil, err }
+
+// 附加路径：异步 + 失败只记日志
+go func() {
+    if err := notifyRepo.Create(n); err != nil {
+        log.Printf("[warn] create notification failed: %v", err)
+    }
+}()
+```
+
+通知是附加价值，**不能因为通知写失败让「评论成功」变成失败**。
+
+### 12.3 个人中心
+
+**六个页签的数据来源**
+
+| 页签 | 接口 | 排序 |
+|------|------|------|
+| 我的文章 | `GET /users/me/articles` | 发布时间倒序 |
+| 我的点赞 | `GET /users/me/likes` | **点赞时间**倒序 |
+| 我的评论 | `GET /users/me/comments` | 最近评论时间倒序（按文章去重） |
+| 我的收藏 | `GET /users/me/favorites` | 收藏时间倒序 |
+| 我的关注 | `GET /users/me/following` | 关注时间倒序 |
+| 我的粉丝 | `GET /users/me/followers` | 关注时间倒序 |
+
+**改名的影响**
+
+改名后，历史文章与评论**自动显示新名字**——因为作者名是查询时 `Preload("Author")` 关联出来的，不是冗余存储在文章/评论表里。**无需任何数据迁移。**
+
+这是「不冗余存 author_name」这个早期决策的回报。
+
+**更新资料的字段限制**
+
+```go
+db.Model(&User{}).Where("id = ?", id).Select("username", "bio").Updates(...)
+```
+
+用 `Select` 显式限定，而不是 `Save` 整个对象——`Save` 会写回所有字段包括 `password`，若调用方传的对象不含密码，密码会被覆盖成空值导致用户无法登录。

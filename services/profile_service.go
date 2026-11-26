@@ -24,6 +24,12 @@ type ProfileService interface {
 	MyLikedArticles(username string, page, pageSize int) (*dto.ArticleListResponse, error)
 	// MyCommentedArticles 我评论过的文章，按最近评论时间倒序。
 	MyCommentedArticles(username string, page, pageSize int) (*dto.ArticleListResponse, error)
+	// MyFollowing 我关注的人。与 /users/:id/following 的区别是不需要传 ID，
+	// 服务端从 token 取当前用户，避免前端拼出 /users/me/following 这种
+	// 会被 :id 路由误匹配的路径。
+	MyFollowing(username string, query dto.FollowListQuery) (*dto.FollowListResponse, error)
+	// MyFollowers 我的粉丝。
+	MyFollowers(username string, query dto.FollowListQuery) (*dto.FollowListResponse, error)
 }
 
 type profileService struct {
@@ -230,4 +236,43 @@ func (s *profileService) MyCommentedArticles(username string, page, pageSize int
 		Page:     page,
 		PageSize: pageSize,
 	}, nil
+}
+
+// MyFollowing 我关注的人。
+//
+// 为什么单独做这个接口，而不是让前端调 /users/me/following：
+// Gin 的路由 /users/:id/following 会把 "me" 当成 :id 去解析成数字，
+// 解析失败返回 400。加一个不带 :id 的路径更直接，也和
+// /users/me/articles 的风格一致。
+func (s *profileService) MyFollowing(username string, query dto.FollowListQuery) (*dto.FollowListResponse, error) {
+	user, err := s.userRepo.FindByUsername(username)
+	if err != nil {
+		return nil, err
+	}
+
+	page, pageSize := normalizePaging(query.Page, query.PageSize)
+	offset := (page - 1) * pageSize
+
+	rows, total, err := s.followRepo.ListFollowing(user.ID, offset, pageSize)
+	if err != nil {
+		return nil, err
+	}
+	return toFollowListResponse(rows, total, page, pageSize), nil
+}
+
+// MyFollowers 我的粉丝。
+func (s *profileService) MyFollowers(username string, query dto.FollowListQuery) (*dto.FollowListResponse, error) {
+	user, err := s.userRepo.FindByUsername(username)
+	if err != nil {
+		return nil, err
+	}
+
+	page, pageSize := normalizePaging(query.Page, query.PageSize)
+	offset := (page - 1) * pageSize
+
+	rows, total, err := s.followRepo.ListFollowers(user.ID, offset, pageSize)
+	if err != nil {
+		return nil, err
+	}
+	return toFollowListResponse(rows, total, page, pageSize), nil
 }

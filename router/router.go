@@ -25,6 +25,11 @@ func SetupRouter() *gin.Engine {
 	r := gin.Default()
 
 	pageController := controllers.NewPageController()
+	healthController := controllers.NewHealthController()
+
+	// 健康检查放在最前面，且不加任何中间件：
+	// 它要足够轻、足够快，供编排系统高频探测。
+	r.GET("/healthz", healthController.Health)
 
 	// Swagger UI：http://localhost:3000/swagger/index.html
 	// 只在开发/演示环境暴露。生产环境应通过配置关闭或加访问限制，
@@ -85,7 +90,10 @@ func SetupRouter() *gin.Engine {
 	// ---- 公开路由 ----
 	api := r.Group("/api")
 	{
-		auth := api.Group("/auth")
+		// 认证接口加严格限流：这两个接口是暴力破解和批量注册的主要目标。
+		// 每 IP 每分钟 10 次——正常用户不可能一分钟登录 10 次以上，
+		// 但足以让撞库攻击变得不划算。
+		auth := api.Group("/auth", middleware.RateLimit(10, time.Minute))
 		{
 			auth.POST("/register", authController.Register)
 			auth.POST("/login", authController.Login)
@@ -120,9 +128,15 @@ func SetupRouter() *gin.Engine {
 	{
 		authed.GET("/auth/me", authController.Me)
 
-		authed.POST("/articles", articleController.Create)
-		authed.PUT("/articles/:id", articleController.Update)
-		authed.DELETE("/articles/:id", articleController.Delete)
+		// 写操作加宽松限流：每 IP 每分钟 60 次。
+		// 正常用户发不出这么快，但能挡住脚本批量发文章/评论/点赞。
+		// 只作用于写接口，读接口不限流（读是主要使用场景，且成本低）。
+		write := authed.Group("", middleware.RateLimit(60, time.Minute))
+		{
+			write.POST("/articles", articleController.Create)
+			write.PUT("/articles/:id", articleController.Update)
+			write.DELETE("/articles/:id", articleController.Delete)
+		}
 
 		// 点赞：RESTful 三件套，均需登录（要知道「我」是否点过赞）
 		authed.POST("/articles/:id/like", likeController.Like)
@@ -153,6 +167,10 @@ func SetupRouter() *gin.Engine {
 		authed.GET("/users/me/articles", profileController.MyArticles)
 		authed.GET("/users/me/likes", profileController.MyLiked)
 		authed.GET("/users/me/comments", profileController.MyCommented)
+		// 关注/粉丝列表必须用不带 :id 的路径：
+		// /users/me/following 会命中 /users/:id/following，把 "me" 当 ID 解析失败。
+		authed.GET("/users/me/following", profileController.MyFollowing)
+		authed.GET("/users/me/followers", profileController.MyFollowers)
 
 		// 通知
 		authed.GET("/notifications", notifyController.List)

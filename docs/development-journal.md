@@ -98,6 +98,13 @@
 | 2026-11-17 | 集成测试用真实 MySQL 而非 SQLite | 核心测试点依赖 MySQL 特有行为：联合唯一索引错误码、`GREATEST` 函数、`DECIMAL` 精度。SQLite 测出的「通过」在 MySQL 上可能不成立 |
 | 2026-11-17 | 集成测试 `TEST_DB_DSN` 未设置时 `t.Skip` | 无数据库环境下 `go test ./...` 不会一片红；配置了才真正执行 |
 | 2026-11-17 | 测试断言「不写库」而不只是「返回错误」 | 若实现是「先写后校验」，返回值也正确但数据已被改坏。`assert.Zero(calls)` 才能证明拒绝发生在写入之前 |
+| 2026-11-19 | 评论用 `parent_id` + `reply_to_id` 双字段 | `parent_id` 决定属于哪一楼（服务端推导，保证楼里不起楼），`reply_to_id` 决定回复楼里哪一条（客户端指定，用于显示「回复 @某人」与发通知） |
+| 2026-11-19 | `ReplyTo` 关联类型必须是 `*Comment` 而非 `*User` | GORM 按字段类型推断关联目标，写成 `*User` 会建出 `reply_to_id REFERENCES users(id)` 的错误外键，插入时按评论 ID 去用户表找不到就报错 |
+| 2026-11-19 | 通知用轮询（30 秒）而非 SSE | 延迟要求不高时轮询最省心：无状态、多实例无问题、无需连接管理。等真有实时需求再升级 |
+| 2026-11-19 | 通知异步写库且失败只记日志 | 通知是附加价值，不能因为通知写失败让「评论成功」变成失败。与缓存删除失败的处理一致 |
+| 2026-11-19 | 改名后历史内容自动显示新名字 | 作者名是查询时 JOIN 出来的，不是冗余存储，无需数据迁移。这是「不冗余存 author_name」的回报 |
+| 2026-11-19 | `UpdateProfile` 用 `Select("username","bio")` 而非 `Save` | `Save` 会写回所有字段包括 password，若调用方传的对象不含密码，密码会被覆盖成空值导致用户无法登录 |
+| 2026-11-19 | 通知的 `MarkRead` 在 WHERE 里带 `recipient_id` | 把权限校验写进查询条件，比「先查再判断」少一次查询，且结构上无法越权 |
 
 ## 五、会话记录（Session Log）
 
@@ -754,6 +761,102 @@ envBindings := map[string]string{
 - [ ] 用户操作项：启动 Docker Desktop 后实际构建镜像验证
 - [ ] 用户操作项：轮换曾泄露到 git 历史的数据库密码
 - [ ] 可选优化：文章详情/列表的 `likes` 字段改为从缓存读
+
+### 2026-11-19 · 阶段 5：个人中心、通知系统与楼内互评
+
+**用户需求**：
+1. 点击头像进入个人简介，可改名、查看自己发的/点赞的/评论的/收藏的文章、关注与粉丝
+2. 接收评论通知（异步）
+3. 评论区支持「楼内互评」：可以有多个楼层，楼里不能起楼，层与层之间可互相回复并显示「回复了哪一条」
+
+**用户决策**：通知用轮询；四类通知全要；改名后历史内容跟着变。
+
+**完成的代码（按提交顺序）**
+
+| Commit | 内容 |
+|--------|------|
+| `78833fe` | feat(model): 个人简介、评论楼内互评与通知模型 |
+| `1102383` | feat(notification): 通知 DTO 与数据访问层 |
+| `09b95a1` | feat(profile): 个人资料服务与「我的内容」查询 |
+| `cfb94b5` | feat(notification): 通知业务层 |
+| （本轮） | feat(comment): 楼内互评并接入个人中心与通知接口 |
+| `a56e087` | feat(web): 个人中心、通知中心与楼内互评交互 |
+
+**表结构变化**
+
+| 表 | 变化 |
+|----|------|
+| `users` | 加 `bio varchar(200)` |
+| `comments` | 加 `reply_to_id`（指向被回复的评论）+ 外键指向 `comments` 表自己 |
+| `notifications` | **新建**：recipient_id / actor_id / type / article_id / comment_id / is_read |
+
+**楼层结构（核心设计）**
+
+```
+1F  id=1  parent_id=NULL  reply_to_id=NULL    ← 楼主
+    id=2  parent_id=1     reply_to_id=1       ← bob 回复楼主
+    id=3  parent_id=1     reply_to_id=2       ← alice 回复 bob（同一楼）
+```
+
+两个字段分工：`parent_id` 决定属于哪一楼（服务端推导），`reply_to_id` 决定回复楼里哪一条（客户端指定）。
+
+**服务端的楼层推导**：
+
+```go
+floorID := target.ID
+if target.ParentID != nil {
+    floorID = *target.ParentID   // 回复的是回复 → 取它所属的楼层
+}
+```
+
+**这保证了「楼里不能再起楼」是结构上的性质，而非靠校验拦截。**
+
+**新增接口（12 个）**
+
+| 模块 | 接口 |
+|------|------|
+| 个人中心 | `GET/PUT /users/me`、`GET /users/me/{articles,likes,comments}` |
+| 通知 | `GET /notifications`、`GET /notifications/unread-count`、`PUT /notifications/{id}/read`、`PUT /notifications/read-all` |
+
+**关键技术点**
+
+1. **外键推断陷阱**：`ReplyTo *User` 让 GORM 建出指向 users 表的外键，必须改成 `*Comment`。
+2. **接口隔离**：`NotificationCreator` 只含 `Notify` 一个方法，供 comment/like/follow 依赖。
+3. **异步通知**：goroutine 写库 + 失败只记日志，不影响评论主流程。
+4. **中文截断**：`utf8.RuneCountInString` 而非 `len()`，按字节切会出乱码。
+5. **GORM 零值陷阱**：`Preload` 在关联不存在时留零值结构体，判空要用 `ID != 0` 而非 `!= nil`。
+6. **权限写进查询**：`MarkRead` 的 WHERE 带 `recipient_id`，越权改他人通知返回 404。
+
+**端到端验证**
+
+| 用例 | 结果 |
+|------|------|
+| 个人资料（含五项统计） | ✅ |
+| 改名 + 改简介 | ✅ |
+| 我的文章 / 点赞 / 评论 | ✅ |
+| **楼内三层互评（parent_id 全为 1）** | ✅ |
+| **互相回复各自收到 reply 通知** | ✅ |
+| 标记已读 → 未读数归零 | ✅ |
+| **越权标记他人通知 → 404** | ✅ |
+| 前端页面与新接口契约 | ✅ |
+
+**本轮记录的问题（详见 troubleshooting.md #39~#41）**
+
+| # | 问题 | 性质 |
+|---|------|------|
+| 39 | GORM 关联推断错误导致外键指向错误的表 | **真实 bug，运行时才暴露** |
+| 40 | 评论楼层结构：parent_id 与 reply_to_id 的分工 | 设计决策 |
+| 41 | 通知系统的三个设计取舍 | 设计决策 |
+
+**已知未完成**
+- 点赞、关注尚未触发通知（`LikeService`/`FollowService` 的构造函数还没注入 notifier）
+- 前端 mock 的通知是空列表，离线演示看不到通知效果
+
+**待办**
+- [ ] 给 like/follow service 接入通知
+- [ ] 补通知相关单元测试
+- [ ] 更新 Swagger 文档（新增 12 个接口）
+- [ ] 更新 frontend-api-guide 与 architecture
 
 ## 六、已知问题清单（来自初次代码审查）
 

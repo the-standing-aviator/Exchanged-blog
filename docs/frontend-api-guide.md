@@ -1433,3 +1433,297 @@ src/
 - 就能在页面上直接测试所有接口
 
 这是对接时最快的调试方式——先确认接口行为，再写前端代码。
+
+---
+
+## 12. 个人中心（阶段 5 新增）
+
+### 12.1 我的完整资料
+
+```
+GET /api/users/me
+```
+
+**鉴权**：需要
+
+**成功响应**：
+
+```json
+{
+  "code": 0, "message": "success",
+  "data": {
+    "id": 1,
+    "username": "alice",
+    "bio": "关注分布式系统与汇率市场",
+    "article_count": 3,
+    "following_count": 5,
+    "follower_count": 12,
+    "like_count": 8,
+    "favorite_count": 4,
+    "created_at": "2026-11-15T20:20:08.794+08:00"
+  }
+}
+```
+
+> `bio` 为空字符串表示没填简介，前端可显示「还没有填写个人简介」之类的占位。
+
+### 12.2 修改用户名与简介
+
+```
+PUT /api/users/me
+```
+
+**鉴权**：需要
+
+**请求体**：
+
+```json
+{
+  "username": "alice_new",
+  "bio": "新的个人简介"
+}
+```
+
+| 字段 | 必填 | 约束 |
+|------|------|------|
+| `username` | ✅ | 3~32 字符 |
+| `bio` | ❌ | 最多 200 字，传空字符串表示清空 |
+
+> ⚠️ **这是整体提交**：`username` 必传，不能只改 bio 不传 username。
+
+**成功响应**：返回更新后的完整资料（同 12.1）。
+
+**失败响应**：
+
+| 场景 | HTTP | code | message |
+|------|------|------|---------|
+| 用户名太短/太长 | 400 | 40000 | `Key: 'UpdateProfileRequest.Username' Error:...` |
+| **用户名已被占用** | 409 | 40900 | `该用户名已被占用，请换一个` |
+| 简介超 200 字 | 400 | 40000 | `Key: 'UpdateProfileRequest.Bio' Error:...` |
+
+> **改名后历史内容自动显示新名字**：作者名是查询时关联出来的，不是冗余存储，所以过去的文章和评论都会显示新名字，不需要迁移数据。
+
+### 12.3 我的文章 / 点赞 / 评论
+
+```
+GET /api/users/me/articles
+GET /api/users/me/likes
+GET /api/users/me/comments
+```
+
+**鉴权**：需要
+
+**查询参数**：`page`、`page_size`
+
+**成功响应**（三个接口格式相同）：
+
+```json
+{
+  "code": 0, "message": "success",
+  "data": {
+    "list": [
+      {
+        "id": 2, "title": "Go 并发入门", "preview": "并发基础",
+        "likes": 5, "tags": ["Go"], "author_name": "alice",
+        "created_at": "2026-11-15T21:56:11.534+08:00"
+      }
+    ],
+    "total": 3, "page": 1, "page_size": 10
+  }
+}
+```
+
+**三个接口的区别只在排序和筛选**：
+
+| 接口 | 内容 | 排序 |
+|------|------|------|
+| `/users/me/articles` | 我发布的 | 发布时间倒序 |
+| `/users/me/likes` | 我点赞过的 | **点赞时间**倒序 |
+| `/users/me/comments` | 我评论过的 | 最近评论时间倒序，**同一篇文章只出现一次** |
+
+---
+
+## 13. 通知（阶段 5 新增）
+
+### 13.1 通知列表
+
+```
+GET /api/notifications
+```
+
+**鉴权**：需要
+
+**查询参数**：
+
+| 参数 | 类型 | 说明 |
+|------|------|------|
+| `page` | int | 页码，默认 1 |
+| `page_size` | int | 每页条数，默认 10，上限 100 |
+| `unread_only` | bool | 只看未读，传 `1` 或 `true` |
+
+**成功响应**：
+
+```json
+{
+  "code": 0, "message": "success",
+  "data": {
+    "list": [
+      {
+        "id": 12,
+        "type": "reply",
+        "read": false,
+        "actor_name": "bob",
+        "article_id": 2,
+        "article_title": "Go 并发入门",
+        "comment_id": 5,
+        "comment_preview": "我同意，但要注意性能",
+        "created_at": "2026-11-19T14:45:00+08:00"
+      }
+    ],
+    "total": 1,
+    "page": 1,
+    "page_size": 10,
+    "unread_count": 1
+  }
+}
+```
+
+**字段说明**：
+
+| 字段 | 说明 |
+|------|------|
+| `type` | `comment`（文章被评论）/ `reply`（评论被回复）/ `like`（文章被点赞）/ `follow`（被关注） |
+| `read` | 是否已读 |
+| `actor_name` | 谁触发的 |
+| `article_id` / `article_title` | 关联文章，关注类通知为 `null` |
+| `comment_id` / `comment_preview` | 关联评论与摘要（截断 40 字） |
+| `unread_count` | **未读总数**，前端不必再单独请求 |
+
+**前端渲染建议**：
+
+```js
+function notifyText(n) {
+  const t = n.article_title ? `《${n.article_title}》` : '';
+  switch (n.type) {
+    case 'comment': return `评论了你的文章${t}`;
+    case 'reply':   return `回复了你的评论${t}`;
+    case 'like':    return `点赞了你的文章${t}`;
+    case 'follow':  return '关注了你';
+  }
+}
+// 拼成：「bob 回复了你的评论《Go 并发入门》」
+```
+
+### 13.2 未读数（轮询用）
+
+```
+GET /api/notifications/unread-count
+```
+
+**鉴权**：需要
+
+**成功响应**：
+
+```json
+{"code": 0, "message": "success", "data": {"count": 3}}
+```
+
+**前端轮询建议**：
+
+```js
+setInterval(async () => {
+  const d = await request('/notifications/unread-count', { needAuth: true });
+  if (d.count !== currentUnread) {
+    currentUnread = d.count;
+    updateBadge(d.count);   // 只在变化时更新 DOM
+  }
+}, 30000);
+```
+
+> 30 秒一次足够。通知不是强实时需求，轮询比 SSE/WebSocket 简单得多。
+
+### 13.3 标记已读
+
+```
+PUT /api/notifications/:id/read     单条
+PUT /api/notifications/read-all     全部
+```
+
+**鉴权**：需要
+
+**成功响应**：
+
+```json
+{"code": 0, "message": "success"}
+```
+
+**失败响应**：
+
+| 场景 | HTTP | code | message |
+|------|------|------|---------|
+| **标记别人的通知** | 404 | 40400 | `通知不存在` |
+
+> 标记别人的通知返回 404 而不是 403——不暴露「这条通知存在但不属于你」这个信息。
+
+---
+
+## 14. 楼内互评（阶段 5 更新）
+
+### 14.1 评论结构变了
+
+**之前**：只能回复楼主，`parent_id` 表示回复对象。
+
+**现在**：楼内任意一条都能回复，用 `reply_to_id`。
+
+```json
+// 新开一楼
+{"content": "这是第一楼"}
+
+// 回复楼内任意一条（楼主或楼里的回复）
+{"content": "我同意", "reply_to_id": 2}
+```
+
+> 客户端**只需传 `reply_to_id`**，服务端会自动推导 `parent_id`（所在楼层）。也兼容老用法：只传 `parent_id` 表示回复楼主。
+
+### 14.2 列表响应新增字段
+
+```json
+{
+  "id": 3,
+  "content": "alice replies bob",
+  "author_name": "alice",
+  "parent_id": 1,          // 属于第一楼
+  "reply_to_id": 2,        // 回复的是 id=2 那条
+  "reply_to_name": "bob",  // 显示「回复 bob」
+  "created_at": "..."
+}
+```
+
+**前端渲染**：
+
+```jsx
+{r.reply_to_name && r.reply_to_name !== r.author_name && (
+  <span>回复 <b>{r.reply_to_name}</b></span>
+)}
+```
+
+### 14.3 楼层结构示例
+
+```
+1F  alice  这是第一楼
+    ├─ bob    回复 alice    我同意
+    └─ alice  回复 bob      性能这块我测过
+```
+
+三条评论的 `parent_id` **都是 1**（同一楼），但 `reply_to_id` 分别是 `null`、`1`、`2`。
+
+**「楼里不能再起楼」是结构上的保证**——无论回复第几层，`parent_id` 都指向同一个顶级评论。
+
+### 14.4 错误响应
+
+| 场景 | HTTP | code | message |
+|------|------|------|---------|
+| 回复不存在的评论 | 404 | 40400 | `评论不存在` |
+| 回复已删除的评论 | 404 | 40400 | `评论不存在` |
+| 回复其他文章的评论 | 400 | 40000 | `父评论不属于该文章` |
+| 只传 `parent_id` 且它本身是回复 | 400 | 40000 | `评论最多支持两级回复` |

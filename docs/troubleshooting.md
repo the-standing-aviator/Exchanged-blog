@@ -1827,3 +1827,153 @@ assert.InDelta(t, 0.3, floatResult, 1e-15)    // 误差极小但存在
 - Go 的常量有「无类型」阶段，编译期用任意精度。**想演示浮点问题必须用变量**。
 - 同理，`const x = 1 << 62` 这类大数常量在编译期不会溢出，但赋给 `int32` 变量时会。
 - 这个知识点在面试里可以主动提：「Go 的常量是无类型的，编译期用高精度计算，所以 `0.1+0.2 == 0.3` 在常量层面成立，只有变量才暴露浮点误差。」
+
+---
+
+## 39. GORM 关联推断错误导致外键指向错误的表
+
+**现象**
+新增「楼内互评」功能，给 `Comment` 加了一个回复关联后，发表回复返回 500：
+
+```
+[error] unhandled: violates foreign key constraint
+```
+
+**根因**
+模型原本这样写：
+
+```go
+ReplyToID *uint    `gorm:"index"`
+ReplyTo   *User    `gorm:"foreignKey:ReplyToID" json:"-"`
+```
+
+GORM 按**字段类型**推断关联目标：`ReplyTo` 是 `*User`，于是建出：
+
+```sql
+CONSTRAINT fk_comments_reply_to FOREIGN KEY (reply_to_id) REFERENCES users(id)
+```
+
+但 `reply_to_id` 存的是**评论 ID**，不是用户 ID。插入 `reply_to_id=5` 时，MySQL 去 `users` 表找 `id=5`，找不到就报外键错误。
+
+**这个 bug 特别隐蔽**：测试时 `reply_to_id=1` 恰好对应 alice（user id 也是 1），所以第一次能成功；等评论 ID 涨到 3、5、7 而用户只有 1、2 时才开始报错。
+
+**解决**
+把关联类型改成 `*Comment`，让它指向 comments 表自己：
+
+```go
+ReplyTo *Comment `gorm:"foreignKey:ReplyToID" json:"-"`   // 自关联
+```
+
+重建表后确认：
+
+```sql
+CONSTRAINT fk_comments_reply_to FOREIGN KEY (reply_to_id) REFERENCES comments(id)
+```
+
+**教训**
+- **ORM 的「约定优于配置」是双刃剑**。GORM 按字段名 + 类型推断关联，省了配置，但推断错了**不会有编译错误**，只在运行时炸。
+- 自关联（表指向自己）时尤其要小心：字段类型必须是被关联的那个模型本身。
+- **数据 ID 恰好对齐会掩盖 bug**。这个 bug 在「评论 id = 用户 id」的小数据集上测不出来，是典型的「测试数据太规整反而漏 bug」。
+- 修改模型关联后，`AutoMigrate` 不会自动修正已存在的外键约束，必须删表重建（本项目在开发阶段，代价可接受）。
+
+---
+
+## 40. 评论楼层结构：parent_id 与 reply_to_id 的分工
+
+**背景**
+需求是「一个评论区可以有很多层楼，但楼里面不能有楼，层与层之间可以互相回复」。
+
+最初只有 `parent_id`，无法表达「bob 回复了 alice 的评论」——只能表达「bob 回复了第一楼」。
+
+**两个字段的分工**
+
+| 字段 | 作用 | 谁来决定 |
+|------|------|---------|
+| `parent_id` | **属于哪一楼** | 服务端推导 |
+| `reply_to_id` | **回复楼里哪一条** | 客户端指定 |
+
+**服务端的推导逻辑**（这是「楼里不能起楼」的技术保证）：
+
+```go
+floorID := target.ID
+if target.ParentID != nil {
+    floorID = *target.ParentID   // 目标是回复 → 取它所属的楼层
+}
+parentID = &floorID
+```
+
+- 回复楼主（`parent_id=nil`）→ 新回复的 `parent_id` = 楼主 ID
+- 回复楼内某人（`parent_id=1`）→ 新回复的 `parent_id` = **1**（取它的 parent，不是它自己）
+
+**所以无论回复楼里第几层，`parent_id` 永远指向同一个顶级评论，楼层不会嵌套。**
+
+**实测数据**
+
+```
+1F id=1 parent=None                    by=alice: floor one by alice
+   id=2 parent=1 reply_to=1 alice      by=bob:   bob replies alice
+   id=3 parent=1 reply_to=2 bob        by=alice: alice replies bob in same floor
+```
+
+三条评论都在同一楼（`parent_id=1`），但 `reply_to_id` 各自记录了回复对象。
+
+**为什么不直接用三层 `parent_id`**
+
+- 三层要递归查询（MySQL 8 的递归 CTE 或闭包表）
+- 前端要处理无限缩进，移动端屏幕宽度不够
+- 而「楼内平铺互评」在体验上已经足够——所有对话在同一楼里展开，谁回复了谁一目了然
+
+**教训**
+- **「扁平化 + 引用」往往比「嵌套」更好维护**。所有回复都是同级记录，只是互相引用，查询和渲染都简单。
+- 客户端只传它真正关心的信息（回复谁），其余由服务端推导——减少客户端犯错的空间。
+- 这个设计让「楼里不能再起楼」成为**结构上的保证**，而不是靠校验拦截。
+
+---
+
+## 41. 通知系统的三个设计取舍
+
+**背景**
+新增通知功能，支持评论/回复/点赞/关注四类。
+
+**取舍 1：轮询而非 SSE**
+
+| 方案 | 延迟 | 复杂度 |
+|------|------|--------|
+| **轮询（采用）** | ≤30 秒 | 极低，无状态 |
+| SSE | 毫秒级 | 需连接管理、心跳、重连、多实例 Redis Pub/Sub |
+
+社交产品的早期阶段，30 秒延迟完全可接受——用户不会盯着页面等通知。**先做简单的，等真的有实时性需求再升级。**
+
+**取舍 2：异步写库 + 失败只记日志**
+
+```go
+go func() {
+    if err := s.notifyRepo.Create(notification); err != nil {
+        log.Printf("[warn] create notification failed: %v", err)
+    }
+}()
+```
+
+两个决策叠加：
+
+| 决策 | 理由 |
+|------|------|
+| 异步（goroutine） | 通知晚几百毫秒无所谓，没必要让用户等 |
+| 失败只记日志 | 通知是锦上添花，不能因为通知写失败让「评论成功」变成失败 |
+
+**这和缓存删除失败的处理是同一个思路**：非核心路径的失败不应该拖垮核心流程。
+
+**取舍 3：自己触发的不通知自己**
+
+```go
+if recipientID == 0 || recipientID == actorID {
+    return
+}
+```
+
+否则用户评论自己的文章，每次都会收到「你评论了你的文章」的通知。
+
+**教训**
+- **通知这类「附加价值」功能，失败处理要格外小心**。让主流程为它回滚或报错是本末倒置。
+- 轮询是最被低估的方案。在延迟要求不高的场景，它比任何实时方案都省心。
+- 过滤「自己通知自己」这类细节，决定了功能是「可用」还是「好用」。
