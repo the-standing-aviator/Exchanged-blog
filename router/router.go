@@ -8,6 +8,7 @@ import (
 	"exchangeapp/repositories"
 	"exchangeapp/services"
 	"exchangeapp/web"
+	"log"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -23,6 +24,19 @@ import (
 // 各层之间只认接口，所以更换实现只需改这一处。
 func SetupRouter() *gin.Engine {
 	r := gin.Default()
+
+	// 可信代理配置。
+	//
+	// 这是安全关键：Gin 的 ctx.ClientIP() 会读 X-Forwarded-For，
+	// 而默认信任所有来源。这意味着客户端只要自己伪造一个
+	// X-Forwarded-For 头，就能让限流认为「每次都是不同 IP」，
+	// 从而完全绕过限流。
+	//
+	// 正确做法：只信任我们自己的反向代理（Nginx 跑在本机）。
+	// 部署在别的机器上时，把下面的地址换成代理的内网 IP。
+	if err := r.SetTrustedProxies([]string{"127.0.0.1", "::1"}); err != nil {
+		log.Printf("[warn] set trusted proxies failed: %v", err)
+	}
 
 	pageController := controllers.NewPageController()
 	healthController := controllers.NewHealthController()

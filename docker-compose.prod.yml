@@ -1,0 +1,133 @@
+# docker-compose.prod.yml —— 生产环境编排（2 核 2G 服务器）
+#
+# 与 docker-compose.yml 的区别：
+#   1. 所有服务限制内存上限（不限制的话 MySQL 会吃掉 1G+，导致 OOM）
+#   2. app 不对外暴露端口，只给 Nginx 通过内网访问
+#   3. 日志驱动限制大小，避免磁盘被写满
+#   4. MySQL 按小内存调优（innodb_buffer_pool_size 从默认 128M 调到 256M）
+#   5. Redis 设置 maxmemory + LRU 淘汰，防止缓存撑爆内存
+#
+# 用法：
+#   cp .env.example .env      # 填 DB_PASSWORD / JWT_SECRET
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   docker compose -f docker-compose.prod.yml logs -f app
+
+services:
+  # ---------- MySQL ----------
+  mysql:
+    image: mysql:8.0
+    container_name: blog-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DB_PASSWORD}
+      MYSQL_DATABASE: ${DB_NAME:-blogdb}
+      TZ: Asia/Shanghai
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      # 小内存调优：2G 机器上 MySQL 是最大的内存消耗者
+      - --innodb-buffer-pool-size=256M     # 默认 128M，适度调大提升读性能
+      - --innodb-log-file-size=64M
+      - --max-connections=100              # 默认 151，小机器用不到那么多
+      - --performance-schema=OFF           # 关掉性能监控，省 ~200MB
+    volumes:
+      - mysql-data:/var/lib/mysql
+    # 不暴露端口：只有同网络的 app 能访问
+    # 需要本地连数据库调试时，临时加 ports 或用 docker exec
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-p${DB_PASSWORD}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: 700M          # 硬上限，超过会被 OOM killer 杀掉
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"         # 单个日志文件上限
+        max-file: "3"           # 保留 3 个
+
+  # ---------- Redis ----------
+  redis:
+    image: redis:7-alpine
+    container_name: blog-redis
+    restart: unless-stopped
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --maxmemory
+      - "128mb"                 # 内存上限，防止缓存无限增长
+      - --maxmemory-policy
+      - "allkeys-lru"           # 内存满时淘汰最久未使用的键
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          memory: 200M
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  # ---------- 应用 ----------
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: blog-app
+    restart: unless-stopped
+    environment:
+      GIN_MODE: release
+      DB_HOST: mysql
+      DB_PORT: "3306"
+      DB_USER: root
+      DB_NAME: ${DB_NAME:-blogdb}
+      DB_PASSWORD: ${DB_PASSWORD}
+      REDIS_ADDR: redis:6379
+      JWT_SECRET: ${JWT_SECRET}
+      JWT_EXPIRE_HOURS: "72"
+      LOG_DIR: /app/logs
+      TZ: Asia/Shanghai
+    volumes:
+      # 日志挂到宿主机，容器重建后日志还在
+      - ./logs:/app/logs
+    # 只监听本机回环，由 Nginx 反代。
+    # 不写 "3000:3000" 是为了不把应用直接暴露到公网——
+    # 所有流量必须经过 Nginx（HTTPS、gzip、限流都在那层）。
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    deploy:
+      resources:
+        limits:
+          memory: 300M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  mysql-data:
+  redis-data:
