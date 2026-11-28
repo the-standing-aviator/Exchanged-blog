@@ -1977,3 +1977,211 @@ if recipientID == 0 || recipientID == actorID {
 - **通知这类「附加价值」功能，失败处理要格外小心**。让主流程为它回滚或报错是本末倒置。
 - 轮询是最被低估的方案。在延迟要求不高的场景，它比任何实时方案都省心。
 - 过滤「自己通知自己」这类细节，决定了功能是「可用」还是「好用」。
+
+---
+
+## 42. 数据库密码泄露到 git 历史：完整的处理流程
+
+**现象**
+上线前自查时发现，数据库真实密码曾被写进 `config/config.yml` 并提交：
+
+```
+commit ebf838e「完成登录注册功能」
+config/config.yml: dsn: "root:真实密码@tcp(127.0.0.1:3306)/testdb?..."
+```
+
+后续在阶段 0 已经把密码移到 `.env` 并从文件中删除，但**旧的提交仍然留在历史里**，而且已经推送到 GitHub。
+
+**为什么"删除文件里的密码"不够**
+Git 是内容寻址存储，每次提交都是完整快照。删除当前文件只影响最新提交，历史提交里的内容永久存在：
+
+```bash
+# 任何人都能看到
+git show ebf838e:config/config.yml
+```
+
+如果仓库是公开的，等于把密码公布在互联网上。
+
+**完整处理流程（四步，缺一不可）**
+
+**第一步：轮换密码（最重要）**
+
+```sql
+ALTER USER 'root'@'localhost' IDENTIFIED BY '新的强密码';
+```
+
+这是唯一真正有效的措施。历史可以清理，但必须假设密码已经被看到过。
+
+**第二步：重写历史**
+
+```bash
+# 先备份（历史重写不可逆）
+cp -r Exchanged-blog Exchanged-blog-backup-$(date +%Y%m%d)
+
+# 用 tree-filter 在每个历史版本里替换密码
+FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch --force --tree-filter '
+  sed -i "s/root:真实密码@/root:REDACTED@/g" config/config.yml 2>/dev/null || true
+' -- --all
+```
+
+**第三步：清理残留引用**
+
+`filter-branch` 会把旧提交保存在 `refs/original/` 里，reflog 也还在。不清理的话 `git log -S` 仍能搜到：
+
+```bash
+# 删除备份引用
+git for-each-ref --format="%(refname)" refs/original/ | xargs -r -n1 git update-ref -d
+
+# 过期化 reflog 并回收对象
+git reflog expire --expire=now --all
+git gc --prune=now --aggressive
+
+# 验证：应该没有任何输出
+git log --all -S "真实密码"
+```
+
+**第四步：强推并同步**
+
+```bash
+git push --force origin main
+```
+
+**代价**
+
+| 影响 | 说明 |
+|------|------|
+| **所有 commit hash 变更** | 文档里引用的 50+ 个 hash 全部失效，需要批量更新 |
+| 需要 `--force` | 如果别人已 clone，他们的仓库会冲突 |
+| GitHub 可能缓存旧对象 | 通常几天到几周，所以**改密码是必须的** |
+
+**教训**
+- **密钥类信息一旦进过 git 历史，必须视为已泄露并轮换**。清理历史只是减少暴露，不能替代轮换。
+- 预防胜于补救：`.gitignore` 要覆盖 `.env`，提交前用 `git diff --cached` 检查。
+- 可以用工具提前拦截：`git-secrets`、`gitleaks`、GitHub 的 secret scanning。
+- 历史重写是**破坏性操作**，必须先备份，且要接受 hash 全部变更的代价。
+
+---
+
+## 43. Gin 默认信任所有代理：X-Forwarded-For 可伪造绕过限流
+
+**现象（上线前审查时发现）**
+配置 Nginx 反向代理后，我在写 Nginx 配置时意识到一个问题：
+
+Gin 的 `ctx.ClientIP()` 会读 `X-Forwarded-For` 头来确定客户端 IP，而 **Gin 默认信任所有来源**。
+
+**攻击方式**
+
+```bash
+# 每次请求换一个伪造的 X-Forwarded-For
+curl -H "X-Forwarded-For: 1.1.1.1" -X POST /api/auth/login -d '{...}'
+curl -H "X-Forwarded-For: 1.1.1.2" -X POST /api/auth/login -d '{...}'
+curl -H "X-Forwarded-For: 1.1.1.3" -X POST /api/auth/login -d '{...}'
+```
+
+限流的 key 是 `ratelimit:{IP}:{path}`，伪造 IP 就换了一个 key，**限流完全失效**。密码暴力破解防护形同虚设。
+
+**根因**
+反向代理场景下，客户端真实 IP 在 `X-Forwarded-For` 里，应用必须读它。但如果无条件信任这个头，客户端自己也能伪造。
+
+正确做法是**只信任已知的代理**：只有请求来自可信代理时，才采信它转发的 `X-Forwarded-For`。
+
+**解决**
+
+```go
+r := gin.Default()
+
+// 只信任本机的 Nginx
+if err := r.SetTrustedProxies([]string{"127.0.0.1", "::1"}); err != nil {
+    log.Printf("[warn] set trusted proxies failed: %v", err)
+}
+```
+
+**原理**：
+- 请求来自 `127.0.0.1`（Nginx）→ 采信 `X-Forwarded-For`（Nginx 会覆盖客户端伪造的值）
+- 请求来自其他 IP（直连应用）→ 忽略 `X-Forwarded-For`，用 TCP 连接的源 IP
+
+**部署在别的机器时**：把 `127.0.0.1` 换成代理的内网 IP。
+
+**验证方法**
+
+```bash
+# 伪造头不应生效：连续 11 次带不同伪造 IP 的登录，第 11 次应 429
+for i in $(seq 1 11); do
+  curl -s -o /dev/null -w "%{http_code} " \
+    -H "X-Forwarded-For: 1.1.1.$i" \
+    -X POST http://localhost:3000/api/auth/login \
+    -H "Content-Type: application/json" \
+    -d '{"username":"x","password":"wrongpass"}'
+done
+```
+
+**教训**
+- **安全机制之间存在依赖**。限流依赖「IP 可信」，而 IP 可信依赖「代理配置正确」。任何一环错了，整个防护就失效。
+- 反向代理场景下，`SetTrustedProxies` 是**必做配置**，不是可选项。
+- 这类问题很难通过测试发现——功能都正常，只是防护被绕过。**上线前的安全审查不可省**。
+
+---
+
+## 44. 2G 内存服务器上跑三个服务：必须限制内存
+
+**背景**
+把 app + MySQL + Redis 部署到 2 核 2G 的服务器。
+
+**如果不限制内存会发生什么**
+
+MySQL 8 默认 `innodb_buffer_pool_size` 是系统内存的 **50%**（2G 机器上约 1G），加上：
+- MySQL 其他开销（连接、排序缓冲等）：~200M
+- Redis：无上限，缓存涨多少吃多少
+- app：~100M
+
+**总计轻松超过 2G → OOM killer 随机杀掉进程**，通常先杀 MySQL，表现为"网站突然 500"。
+
+**解决方案：三层限制**
+
+**① 容器内存硬上限**
+
+```yaml
+deploy:
+  resources:
+    limits:
+      memory: 700M   # MySQL
+```
+
+超过上限会被 cgroup OOM killer 杀掉容器，然后由 `restart: unless-stopped` 拉起——**比拖垮整台机器好**。
+
+**② 应用层调优**
+
+```yaml
+command:
+  - --innodb-buffer-pool-size=256M    # 默认按 50% 算，这里显式调小
+  - --performance-schema=OFF          # 省约 200MB
+  - --max-connections=100             # 默认 151，小机器用不到
+```
+
+**`performance-schema=OFF` 是这个场景下的关键优化**：它默认开启，用于性能诊断，占 200MB 左右。小项目根本用不上，关掉直接省下 10% 的内存。
+
+**③ swap 兜底**
+
+```bash
+fallocate -l 2G /swapfile && mkswap /swapfile && swapon /swapfile
+sysctl vm.swappiness=10
+```
+
+**swap 不能替代内存**（慢几个数量级），但能在峰值时避免 OOM killer 直接杀进程。
+
+`swappiness=10` 让系统尽量用内存、少用 swap。
+
+**内存预算表（2G 机器）**
+
+| 服务 | 上限 | 说明 |
+|------|------|------|
+| MySQL | 700M | buffer pool 256M + 其他 |
+| Redis | 200M | `maxmemory 128mb` + LRU |
+| app | 300M | Go 本身很省，够用 |
+| **容器合计** | **1200M** | 留 800M 给系统和 Nginx |
+| swap | 2G | 最后一道保险 |
+
+**教训**
+- **小内存机器上，所有服务都要显式限制内存**。默认配置是按"独占整台机器"设计的。
+- MySQL 的 `performance-schema` 是隐藏的内存大户，诊断需求不强的场景应该关掉。
+- 监控 `docker stats` 和 `dmesg | grep -i killed` 能及早发现 OOM。

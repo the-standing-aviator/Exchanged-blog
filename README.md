@@ -20,8 +20,8 @@
 |------|------|
 | 生产代码 | 4,444 行 / 50 个文件 |
 | 测试代码 | 3,671 行 / 132 个测试 |
-| API 接口 | 26 个 |
-| 数据库表 | 9 张（8 张业务表 + 1 张关联中间表） |
+| API 接口 | 36 个 |
+| 数据库表 | 10 张 |
 | service 层覆盖率 | 64.1% |
 
 ---
@@ -46,7 +46,11 @@
 
 ## 快速开始
 
-### 方式一：Docker Compose（推荐）
+### 方式一：Docker Compose（本地开发）
+
+> **部署到服务器**：见 [docs/deployment.md](docs/deployment.md)。生产环境用 `docker-compose.prod.yml`（含内存限制与 MySQL/Redis 调优），前置 Nginx 做 HTTPS。
+
+
 
 ```bash
 git clone git@github.com:the-standing-aviator/Exchanged-blog.git
@@ -292,8 +296,9 @@ go tool cover -html=coverage.out
 | [docs/requirements.md](docs/requirements.md) | 需求分析、功能清单、技术选型、验收标准 |
 | [docs/architecture.md](docs/architecture.md) | 分层架构、数据库设计、API 设计、错误码、测试架构 |
 | [docs/development-journal.md](docs/development-journal.md) | 开发进度、决策记录、会话记录 |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | **38 个问题档案**（现象 → 根因 → 解决 → 教训） |
-| [docs/interview-notes.md](docs/interview-notes.md) | **40 个知识点**（概念 → 项目实践 → 面试话术） |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | **44 个问题档案**（现象 → 根因 → 解决 → 教训） |
+| [docs/interview-notes.md](docs/interview-notes.md) | **48 个知识点**（概念 → 项目实践 → 面试话术） |
+| [docs/deployment.md](docs/deployment.md) | 部署指南：服务器初始化、Docker、Nginx、HTTPS、运维 |
 
 ### 值得一看的问题档案
 

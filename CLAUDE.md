@@ -6,45 +6,50 @@
 
 Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 + 汇率工具」RESTful 后端服务，目标打磨为可写进 Go 后端简历的工程化项目。
 
-## 当前状态（截至 2026-11-18）
+## 当前状态（截至 2026-11-28）
 
-**四个阶段全部完成，项目可交付。**
+**五个阶段全部完成，已具备上线条件。**
 
-- **阶段 0（地基修复）**：`4911db5`
-- **阶段 1（认证 + 文章）**：`3709901` → `ab07973` → `4ede659` → `b01e9b5` → `e313944`
+- **阶段 0（地基修复）**：`6a1f8bc`
+- **阶段 1（认证 + 文章）**：`f8188a5` → `fa7bad9` → `01ec12e` → `a8ddc6b` → `5f1f34f`
 - **阶段 2（互动）**：点赞 / 评论 / 收藏 / 关注，12 个 commit、53 个端到端用例
-- **阶段 3（汇率）**：`92cd7e8` → `fc9e128` → `efd1b56` → `ab7fc41`，14 个用例含真实外部 API 拉取
+- **阶段 3（汇率）**：`8a11cd1` → `19151a6` → `aae2cce` → `4387752`，14 个用例含真实外部 API 拉取
 - **阶段 4（工程化）**：
   - 测试：13 个 commit，**132 个测试**（65 单元 + 47 集成），service 覆盖率 64.1%
-  - Docker：`9f849ba` 多阶段构建（~20MB）+ compose 编排
-  - Swagger：`3dd7a25` 26 个接口的交互式文档
-  - CI：`d7b3eed` 四任务并行流水线
-  - README：`3d7f25f` 项目门面
+  - Docker：`f66c01e` 多阶段构建（~20MB）+ compose 编排
+  - Swagger：`fab0541` 26 个接口的交互式文档
+  - CI：`5a00ea1` 四任务并行流水线
+  - README：`2542b1a` 项目门面
+- **阶段 5（功能扩展）**：个人中心、通知系统、楼内互评
+- **阶段 6（生产化 + 部署）**：
+  - release 模式、优雅关闭、HTTP 超时（`4d317e6`）
+  - Redis 限流（认证 10 次/分钟、写操作 60 次/分钟）+ `/healthz` 健康检查
+  - 日志落盘 + 轮转、请求体 1MB 限制、密码下限提到 8 位（`fab27a8`）
+  - 生产 compose（2核2G 内存限制）、Nginx 配置、部署脚本、部署文档（`51af000`）
+  - **修复安全漏洞**：Gin 默认信任所有代理，`X-Forwarded-For` 可伪造绕过限流
 
-**规模**：4,444 行生产代码 / 3,671 行测试代码 / 26 个 API / 9 张表 / 53 个 commit。
+**规模**：约 5,000 行生产代码 / 3,700 行测试代码 / **36 个 API** / 10 张表 / 70+ commit。
 
 **前端**：`web/` 目录，用 `html/template` + `go:embed` 托管单页应用，访问 `http://localhost:3000/` 即可。前端与后端同源，无需 CORS。
 
-**阶段 5（功能扩展）**：个人中心、通知系统、楼内互评
-- 模型：`users.bio`、`comments.reply_to_id`、新建 `notifications` 表
-- 新增 10 个接口（个人中心 5 个 + 通知 4 个 + 我的收藏已在阶段 2）
-- 评论支持楼内互评：`parent_id` 决定楼层（服务端推导），`reply_to_id` 决定回复对象（客户端指定）
-- 通知轮询（30 秒），四类：comment / reply / like / follow
-- **未完成**：like/follow 尚未触发通知
+**部署**：见 [docs/deployment.md](docs/deployment.md)。生产环境用 `docker-compose.prod.yml`，Nginx 前置做 HTTPS。
+
+**安全事件记录**：数据库密码曾提交进 git 历史（commit `ebf838e`），已于 2026-11-26 完成
+历史重写清除 + 密码轮换 + 远程强推。**所有 commit hash 已变更**。
 
 **用户待办**：
 1. 启动 Docker Desktop 后执行 `docker compose up -d --build` 验证镜像构建
-2. 轮换曾泄露到 git 历史的数据库密码（`ALTER USER`）
-3. 可选：文章详情/列表的 `likes` 字段改为从缓存读（当前读 `articles.likes`，与 Redis 可能短暂不一致）
+2. 可选：文章详情/列表的 `likes` 字段改为从缓存读（当前读 `articles.likes`，与 Redis 可能短暂不一致）
+3. 可选：给 like/follow 接入通知（当前只有评论/回复触发通知）
 
 ---
 
 ## 历史状态（阶段 0~3 详细 commit 记录，供追溯）
 
-- **阶段 0**：`4911db5` —— 敏感配置外置、JWT Bearer 修复、AutoMigrate 前移到启动时
-- **阶段 1**：`3709901` 标签仓库 → `ab07973` 文章业务层 → `4ede659` 控制器与路由 → `b01e9b5` 字段类型修复 → `e313944` 文档
-- **阶段 2**：点赞（`37349fe`/`464a7b2`/`152c28c`）、评论（`ca4eec8`/`3768624`/`d67b55a`）、收藏（`9cbf792`/`8c2581d`/`2a119a0`）、关注（`b98154a`/`9d6d553`/`bfb8589`）
-- **阶段 3**：`92cd7e8` 汇率业务层 → `fc9e128` 定时拉取 → `efd1b56` 接口层 → `ab7fc41` 路由接入
+- **阶段 0**：`6a1f8bc` —— 敏感配置外置、JWT Bearer 修复、AutoMigrate 前移到启动时
+- **阶段 1**：`f8188a5` 标签仓库 → `fa7bad9` 文章业务层 → `01ec12e` 控制器与路由 → `a8ddc6b` 字段类型修复 → `5f1f34f` 文档
+- **阶段 2**：点赞（`dffb225`/`e9da1b0`/`9a3c802`）、评论（`785012e`/`d459ab6`/`47d094e`）、收藏（`c6db45c`/`236f2de`/`6f5fd1a`）、关注（`342f203`/`2be7112`/`a4544bc`）
+- **阶段 3**：`8a11cd1` 汇率业务层 → `19151a6` 定时拉取 → `aae2cce` 接口层 → `4387752` 路由接入
 
 ## 测试
 
@@ -103,7 +108,8 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 | [docs/development-journal.md](docs/development-journal.md) | 开发进度、决策记录、会话记录、路线图 |
 | [docs/troubleshooting.md](docs/troubleshooting.md) | 遇到的问题与解决方案（含根因分析） |
 | [docs/interview-notes.md](docs/interview-notes.md) | 开发中学到的知识点，面试可直接复用 |
-| [docs/frontend-api-guide.md](docs/frontend-api-guide.md) | 前端对接文档：26 个接口的请求/响应/错误处理 |
+| [docs/frontend-api-guide.md](docs/frontend-api-guide.md) | 前端对接文档：36 个接口的请求/响应/错误处理 |
+| [docs/deployment.md](docs/deployment.md) | 部署指南：服务器初始化、Docker、Nginx、HTTPS、运维 |
 
 ## 重要约定
 

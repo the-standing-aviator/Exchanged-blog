@@ -125,7 +125,7 @@
 
 ### 2026-09-29 · 阶段 0 收尾 + 提交
 - 完成 middlewares → middleware 目录重命名（包名 + router import + 调用点同步），编译通过。
-- 阶段 0 全部完成，提交 commit 4911db5（20 文件，含用户此前未提交的改动一起提交）。
+- 阶段 0 全部完成，提交 commit 6a1f8bc（20 文件，含用户此前未提交的改动一起提交）。
 - 确认 .env 未入库、工作区干净。
 - 下一步：阶段 1（搭分层骨架 + 认证/文章 MVP）。
 
@@ -164,9 +164,9 @@
 
 | Commit | 内容 |
 |--------|------|
-| `3709901` | feat(repository): 新增标签数据访问层 |
-| `ab07973` | feat(service): 实现文章业务层并引入事务与归属校验 |
-| `4ede659` | feat(controller): 新增文章接口并重构认证控制器为依赖注入 |
+| `f8188a5` | feat(repository): 新增标签数据访问层 |
+| `fa7bad9` | feat(service): 实现文章业务层并引入事务与归属校验 |
+| `01ec12e` | feat(controller): 新增文章接口并重构认证控制器为依赖注入 |
 | 待提交 | fix(model): 显式声明字段类型修复迁移失败与分页校验冲突 |
 
 **分层落地情况**
@@ -232,9 +232,9 @@ model（只有 gorm 标签，无 binding、无 json 暴露）
 
 | Commit | 内容 |
 |--------|------|
-| `37349fe` | feat(like): 新增点赞模型与数据访问层 |
-| `464a7b2` | feat(like): 实现点赞业务层与 Redis 缓存策略 |
-| `152c28c` | feat(like): 新增点赞接口并接入路由 |
+| `dffb225` | feat(like): 新增点赞模型与数据访问层 |
+| `e9da1b0` | feat(like): 实现点赞业务层与 Redis 缓存策略 |
+| `9a3c802` | feat(like): 新增点赞接口并接入路由 |
 
 **数据分层（本模块最核心的设计）**
 
@@ -295,9 +295,9 @@ model（只有 gorm 标签，无 binding、无 json 暴露）
 
 | Commit | 内容 |
 |--------|------|
-| `ca4eec8` | feat(comment): 新增评论模型与数据访问层 |
-| `3768624` | feat(comment): 实现评论业务层含两级校验与软删除幂等 |
-| `d67b55a` | feat(comment): 新增评论接口并接入路由 |
+| `785012e` | feat(comment): 新增评论模型与数据访问层 |
+| `d459ab6` | feat(comment): 实现评论业务层含两级校验与软删除幂等 |
+| `47d094e` | feat(comment): 新增评论接口并接入路由 |
 
 **表结构**
 
@@ -352,9 +352,9 @@ model（只有 gorm 标签，无 binding、无 json 暴露）
 
 | Commit | 内容 |
 |--------|------|
-| `9cbf792` | feat(favorite): 新增收藏模型与数据访问层 |
-| `8c2581d` | feat(favorite): 实现收藏业务层并复用文章摘要转换 |
-| `2a119a0` | feat(favorite): 新增收藏接口并接入路由 |
+| `c6db45c` | feat(favorite): 新增收藏模型与数据访问层 |
+| `236f2de` | feat(favorite): 实现收藏业务层并复用文章摘要转换 |
+| `6f5fd1a` | feat(favorite): 新增收藏接口并接入路由 |
 
 **与点赞模块的对照（本模块的核心洞察）**
 
@@ -413,9 +413,9 @@ model（只有 gorm 标签，无 binding、无 json 暴露）
 
 | Commit | 内容 |
 |--------|------|
-| `b98154a` | feat(follow): 新增关注模型与数据访问层 |
-| `9d6d553` | feat(follow): 实现关注业务层并统一分页归一化 |
-| `bfb8589` | feat(follow): 新增关注接口与可选鉴权中间件 |
+| `342f203` | feat(follow): 新增关注模型与数据访问层 |
+| `2be7112` | feat(follow): 实现关注业务层并统一分页归一化 |
+| `a4544bc` | feat(follow): 新增关注接口与可选鉴权中间件 |
 
 **表结构（自关联）**
 
@@ -501,10 +501,10 @@ model（只有 gorm 标签，无 binding、无 json 暴露）
 
 | Commit | 内容 |
 |--------|------|
-| `92cd7e8` | feat(exchange): 实现汇率业务层含精确换算与缓存 |
-| `fc9e128` | feat(fetcher): 新增汇率定时拉取任务 |
-| `efd1b56` | feat(exchange): 新增汇率接口层与错误映射 |
-| `ab7fc41` | refactor(exchange): 汇率路径改短横线并接入定时拉取 |
+| `8a11cd1` | feat(exchange): 实现汇率业务层含精确换算与缓存 |
+| `19151a6` | feat(fetcher): 新增汇率定时拉取任务 |
+| `aae2cce` | feat(exchange): 新增汇率接口层与错误映射 |
+| `4387752` | refactor(exchange): 汇率路径改短横线并接入定时拉取 |
 
 **架构**
 
@@ -598,19 +598,19 @@ Redis exchange:rate:{from}:{to}（TTL 10min + 抖动）
 
 | Commit | 内容 |
 |--------|------|
-| `d805dba` | test(services): 新增 repository 接口的测试替身 |
-| `4744bad` | test(auth): 认证服务单元测试（7 个） |
-| `b046014` | test(article): 文章服务单元测试（12 个） |
-| `8cccf6a` | test(like): 点赞服务单元测试（10 个，含 Redis 降级） |
-| `3c7524c` | test(comment): 评论服务单元测试（14 个） |
-| `ec4ce79` | test(follow): 关注服务单元测试（12 个） |
-| `3dcc1b8` | test(exchange): 汇率服务单元测试（14 个） |
-| `b6022a1` | test(repositories): 集成测试基础设施 |
-| `916cd57` | test(repositories): 点赞仓库集成测试（10 个） |
-| `74ac024` | test(repositories): 评论仓库集成测试（13 个） |
-| `74486f4` | test(repositories): 收藏仓库集成测试（10 个） |
-| `863004d` | test(repositories): 汇率仓库集成测试（10 个） |
-| `07141bb` | test(repositories): 文章与关注仓库集成测试（24 个） |
+| `6d7f027` | test(services): 新增 repository 接口的测试替身 |
+| `72e1b78` | test(auth): 认证服务单元测试（7 个） |
+| `7dea954` | test(article): 文章服务单元测试（12 个） |
+| `5f0128b` | test(like): 点赞服务单元测试（10 个，含 Redis 降级） |
+| `db3c8b8` | test(comment): 评论服务单元测试（14 个） |
+| `596ea82` | test(follow): 关注服务单元测试（12 个） |
+| `b235fca` | test(exchange): 汇率服务单元测试（14 个） |
+| `7605d15` | test(repositories): 集成测试基础设施 |
+| `a481cf3` | test(repositories): 点赞仓库集成测试（10 个） |
+| `51ff314` | test(repositories): 评论仓库集成测试（13 个） |
+| `394c98e` | test(repositories): 收藏仓库集成测试（10 个） |
+| `5db8dbf` | test(repositories): 汇率仓库集成测试（10 个） |
+| `3089c9b` | test(repositories): 文章与关注仓库集成测试（24 个） |
 
 **测试结果**
 
@@ -667,12 +667,12 @@ ok  	exchangeapp/repositories	129.771s  (47 个测试)
 
 | Commit | 内容 |
 |--------|------|
-| `9f849ba` | chore(docker): 多阶段构建与 compose 编排 |
-| `3dd7a25` | docs(swagger): 接入 swaggo 自动生成 API 文档 |
-| `d7b3eed` | ci: 新增 GitHub Actions 流水线 |
-| `3d7f25f` | docs: 新增 README 项目门面 |
+| `f66c01e` | chore(docker): 多阶段构建与 compose 编排 |
+| `fab0541` | docs(swagger): 接入 swaggo 自动生成 API 文档 |
+| `5a00ea1` | ci: 新增 GitHub Actions 流水线 |
+| `2542b1a` | docs: 新增 README 项目门面 |
 
-**1. Docker（`9f849ba`）**
+**1. Docker（`f66c01e`）**
 
 **遇到的真实问题**：`config.yml` 写死 `127.0.0.1`/`localhost`，容器内连不到 `mysql`/`redis` 服务。
 
@@ -704,7 +704,7 @@ envBindings := map[string]string{
 
 **compose 的三个要点**：`depends_on` 用 `service_healthy`（MySQL 启动后还需时间就绪）、端口只绑 `127.0.0.1`、数据卷持久化。
 
-**2. Swagger（`3dd7a25`）**
+**2. Swagger（`fab0541`）**
 
 用代码注解（swaggo）而非手写 yaml——注解与 handler 同文件，改接口不易忘记更新。
 
@@ -722,7 +722,7 @@ envBindings := map[string]string{
 
 **验证结果**：26 个接口、25 个数据模型、BearerAuth 安全定义全部正确。
 
-**3. CI（`d7b3eed`）**
+**3. CI（`5a00ea1`）**
 
 四个并行任务：lint / unit-test / integration-test / docker-build。
 
@@ -739,7 +739,7 @@ envBindings := map[string]string{
 
 **本地模拟 CI 结果**：全部通过，`-race` 下单元测试 41 秒、集成测试 115 秒，service 层覆盖率 64.1%。
 
-**4. README（`3d7f25f`）**
+**4. README（`2542b1a`）**
 
 核心数据全部实际统计（无估算）：4,444 行生产代码 / 3,671 行测试 / 132 个测试 / 26 个接口 / 9 张表 / 64.1% 覆盖率。
 
@@ -775,12 +775,12 @@ envBindings := map[string]string{
 
 | Commit | 内容 |
 |--------|------|
-| `78833fe` | feat(model): 个人简介、评论楼内互评与通知模型 |
-| `1102383` | feat(notification): 通知 DTO 与数据访问层 |
-| `09b95a1` | feat(profile): 个人资料服务与「我的内容」查询 |
-| `cfb94b5` | feat(notification): 通知业务层 |
+| `5938323` | feat(model): 个人简介、评论楼内互评与通知模型 |
+| `643b39b` | feat(notification): 通知 DTO 与数据访问层 |
+| `f23467b` | feat(profile): 个人资料服务与「我的内容」查询 |
+| `735f3cb` | feat(notification): 通知业务层 |
 | （本轮） | feat(comment): 楼内互评并接入个人中心与通知接口 |
-| `a56e087` | feat(web): 个人中心、通知中心与楼内互评交互 |
+| `26aa180` | feat(web): 个人中心、通知中心与楼内互评交互 |
 
 **表结构变化**
 
@@ -857,6 +857,103 @@ if target.ParentID != nil {
 - [ ] 补通知相关单元测试
 - [ ] 更新 Swagger 文档（新增 12 个接口）
 - [ ] 更新 frontend-api-guide 与 architecture
+
+### 2026-11-28 · 阶段 6：生产化改造与部署
+
+**用户需求**：准备上线，有 2 核 2G 服务器和已解析的域名。
+
+**上线前审查发现的问题（6 个阻断项）**
+
+| # | 问题 | 后果 |
+|---|------|------|
+| 1 | Gin 始终 debug 模式 | 打印全部路由、性能差 |
+| 2 | 无限流 | 登录接口可被暴力破解 |
+| 3 | 无优雅关闭 | 发版时硬切断在途请求 |
+| 4 | 无健康检查 | 无法判断服务是否真活着 |
+| 5 | 日志只输出 stdout | 容器重启后日志丢失 |
+| 6 | 数据库密码在 git 历史 | 已泄露到公网 |
+
+**完成的代码（按提交顺序）**
+
+| Commit | 内容 |
+|--------|------|
+| `4d317e6` | feat(prod): 运行模式、优雅关闭、限流、健康检查 |
+| `fab27a8` | feat(prod): 日志落盘与请求体限制 |
+| `51af000` | feat(deploy): 生产部署配置与自动化脚本 |
+
+**生产化改造清单**
+
+| 项 | 实现 |
+|----|------|
+| 运行模式 | 默认 `release`，需调试时用 `GIN_MODE=debug` 显式开启 |
+| 优雅关闭 | 收到 SIGTERM 后停止接收新请求，最多等 15 秒 |
+| HTTP 超时 | ReadHeader 10s / Read 30s / Write 60s / Idle 120s |
+| 限流 | Redis 固定窗口：认证 10 次/分、写操作 60 次/分、读不限 |
+| 健康检查 | `/healthz`：数据库挂 → 503，Redis 挂 → 200 但标记 degraded |
+| 日志 | 落盘 + 按 10MB 轮转，保留 5 个；开发双写 stdout |
+| 请求体限制 | 全局 1MB |
+| 密码强度 | 6 位 → 8 位 |
+| 可信代理 | `SetTrustedProxies(["127.0.0.1"])` 防 X-Forwarded-For 伪造 |
+
+**部署架构**
+
+```
+用户 → HTTPS :443 → Nginx（SSL 终止、gzip、边缘限流 30r/s）
+                        ↓ HTTP 127.0.0.1:3000
+                   Docker Compose
+                   ├── app    （300M 上限）
+                   ├── mysql  （700M 上限，buffer pool 256M）
+                   └── redis  （200M 上限，maxmemory 128mb + LRU）
+```
+
+**部署文件**
+
+| 文件 | 用途 |
+|------|------|
+| `docker-compose.prod.yml` | 生产编排，内存限制 + MySQL/Redis 调优 |
+| `deploy/nginx.conf` | 反向代理、HTTPS、gzip、缓存、限流 |
+| `deploy/setup-server.sh` | 服务器一键初始化（Docker、防火墙、swap、Nginx、Certbot） |
+| `deploy/deploy.sh` | 发版脚本，带健康检查 + 自动回滚 |
+| `docs/deployment.md` | 完整部署文档（6 章 + 上线检查清单） |
+
+**安全事件处理：数据库密码泄露**
+
+上线前自查发现密码曾在 commit `ebf838e` 被提交并推送到 GitHub。完整处理：
+
+1. **轮换密码**（唯一真正有效的措施）
+2. `git filter-branch` 重写历史，替换密码为 `REDACTED`
+3. 清理 `refs/original/` + reflog + `git gc --prune=now`
+4. 强推远程
+5. 批量更新文档中 81 处失效的 commit hash 引用
+
+**代价**：所有 commit hash 变更，文档需批量更新（已用脚本完成并验证全部 hash 真实存在）。
+
+**验证结果**
+
+| 项 | 结果 |
+|----|------|
+| release 模式 | ✅ 日志显示 `mode=release` |
+| 健康检查 | ✅ `{"database":"ok","redis":"ok","status":"ok"}` |
+| 限流（认证） | ✅ 前 10 次 401，第 11 次 429 + `Retry-After: 55` |
+| 请求体限制 | ✅ 2MB 请求返回 413 |
+| 密码强度 | ✅ 6 位密码被拒绝 |
+| 日志落盘 | ✅ `logs/app.log` 含文件名行号 |
+| compose 语法 | ✅ `docker compose config` 通过 |
+| 脚本语法 | ✅ `bash -n` 通过 |
+| 文档 hash | ✅ 全部真实存在 |
+
+**本轮记录的问题（详见 troubleshooting.md #42~#44）**
+
+| # | 问题 | 性质 |
+|---|------|------|
+| 42 | 数据库密码泄露到 git 历史的完整处理流程 | **安全事件** |
+| 43 | Gin 默认信任所有代理，X-Forwarded-For 可伪造绕过限流 | **安全漏洞** |
+| 44 | 2G 内存跑三个服务必须限制内存 | 部署经验 |
+
+**待办**
+- [ ] 用户在服务器上实际执行部署并验证
+- [ ] 可选：like/follow 接入通知
+- [ ] 可选：补通知相关单元测试
 
 ## 六、已知问题清单（来自初次代码审查）
 

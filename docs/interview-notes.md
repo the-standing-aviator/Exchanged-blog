@@ -1483,7 +1483,211 @@ if err := s.rdb.Del(key).Err(); err != nil {
 
 ---
 
-## 45. 待补充（随开发进度更新）
+## 45. 生产环境必备的六件事
+
+**从「能跑」到「能上线」的差距**
+
+开发环境能跑通的代码，直接部署到公网会有一堆问题。这六项是底线：
+
+| # | 项 | 不做会怎样 |
+|---|-----|-----------|
+| 1 | 运行模式设为 release | debug 模式打印所有路由、性能差 |
+| 2 | 优雅关闭 | 发版时正在写库的请求被硬切断 |
+| 3 | 请求限流 | 登录接口被暴力破解、注册接口被刷爆 |
+| 4 | 健康检查端点 | 编排系统无法判断服务是否真活着 |
+| 5 | 日志落盘 | 容器重启后日志丢失，线上问题无从追查 |
+| 6 | HTTP 超时 | 慢速攻击（Slowloris）耗尽连接池 |
+
+**优雅关闭的实现**
+
+```go
+srv := &http.Server{Addr: port, Handler: r}
+go srv.ListenAndServe()
+
+quit := make(chan os.Signal, 1)
+signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+<-quit
+
+ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+defer cancel()
+srv.Shutdown(ctx)   // 停止接收新请求，等待在途请求完成
+```
+
+**为什么重要**：`docker compose restart` 或发版会发 SIGTERM。不优雅关闭的话，正在写库的请求被切断，用户看到错误，严重时留下不完整数据。
+
+**健康检查的分级设计**
+
+| 情况 | HTTP | status | 理由 |
+|------|------|--------|------|
+| 全部正常 | 200 | ok | — |
+| **数据库挂** | **503** | degraded | 服务真的不可用 |
+| Redis 挂 | 200 | degraded | 仍可降级运行（缓存是加速层） |
+
+**这个区分很重要**：Redis 挂了不该让负载均衡把实例摘掉，因为服务还能用。
+
+**面试怎么答**
+> 「上线前我补了六项生产化改造：release 模式、优雅关闭、限流、健康检查、日志落盘、HTTP 超时。其中健康检查我做了分级——数据库不可达返回 503，但 Redis 不可达只标记 degraded 并返回 200，因为缓存只是加速层，服务还能降级运行。优雅关闭是为了避免发版时切断在途请求。」
+
+---
+
+## 46. 限流：Redis 固定窗口 + 可信代理
+
+**为什么用 Redis 而不是内存计数器**
+
+```go
+// ❌ 内存计数器
+var counts = map[string]int{}   // 多实例时各算各的，实际限额放大 N 倍
+
+// ✅ Redis INCR（原子、跨进程、跨实例）
+count, _ := rdb.Incr(key).Result()
+```
+
+**固定窗口算法**
+
+```go
+count := INCR(key)
+if count == 1 { EXPIRE(key, window) }   // 首次请求时设过期
+if count > limit { 429 }
+```
+
+简单够用。代价是窗口边界可能有最多 2 倍瞬时突刺（比如 00:59 打满 10 次，01:00 又能打 10 次）。对「防暴力破解」这个目标完全够用。
+
+**三个关键细节**
+
+| 细节 | 理由 |
+|------|------|
+| key 用 `ctx.FullPath()` 而非 `URL.Path` | 否则 `/articles/1` 和 `/articles/2` 算不同 key，限额被绕过 |
+| Redis 故障时**放行** | 限流是保护措施，不是核心功能，不能因它让服务不可用 |
+| 返回 `Retry-After` 头 | HTTP 标准，客户端知道多久后重试 |
+
+**必须配置可信代理**
+
+这是最容易漏的一步：
+
+```go
+r.SetTrustedProxies([]string{"127.0.0.1"})
+```
+
+**不配置的话**，Gin 默认信任所有来源的 `X-Forwarded-For`：
+
+```bash
+# 攻击者每次换一个伪造 IP，限流完全失效
+curl -H "X-Forwarded-For: 1.1.1.1" ...
+curl -H "X-Forwarded-For: 1.1.1.2" ...
+```
+
+**原理**：只信任已知代理。请求来自 Nginx（127.0.0.1）时才采信它转发的 `X-Forwarded-For`；直连应用的请求用 TCP 源 IP。
+
+**面试怎么答**
+> 「限流我用 Redis 的固定窗口：INCR + EXPIRE，认证接口 10 次/分钟，写操作 60 次/分钟。用 Redis 而不是内存计数器，因为多实例部署时内存计数器各算各的，实际限额会被放大。有个坑要注意：限流的 key 依赖客户端 IP，而 Gin 默认信任所有代理，客户端可以伪造 X-Forwarded-For 绕过限流，所以必须配置 SetTrustedProxies 只信任自己的 Nginx。」
+
+---
+
+## 47. 2G 内存服务器部署三个服务
+
+**问题**：MySQL 8 默认 buffer pool 是系统内存的 50%，2G 机器上约 1G。加上 Redis 和 app，直接 OOM。
+
+**三层防护**
+
+**① 容器内存硬上限**
+
+```yaml
+deploy:
+  resources:
+    limits:
+      memory: 700M
+```
+
+超限被 cgroup 杀掉容器，由 `restart: unless-stopped` 拉起——**比拖垮整台机器好**。
+
+**② 应用层调优**
+
+```yaml
+command:
+  - --innodb-buffer-pool-size=256M
+  - --performance-schema=OFF     # 省约 200MB
+  - --max-connections=100
+```
+
+**`performance-schema=OFF` 是隐藏的内存大户**：默认开启，用于性能诊断，占 200MB 左右。小项目用不上。
+
+**③ swap 兜底**
+
+```bash
+fallocate -l 2G /swapfile && mkswap /swapfile && swapon /swapfile
+sysctl vm.swappiness=10
+```
+
+swap 不能替代内存（慢几个数量级），但能避免 OOM killer 直接杀进程。`swappiness=10` 让系统尽量用内存。
+
+**内存预算**
+
+| 服务 | 上限 |
+|------|------|
+| MySQL | 700M |
+| Redis | 200M |
+| app | 300M |
+| 容器合计 | 1200M |
+| 系统 + Nginx | ~800M |
+| swap | 2G |
+
+**面试怎么答**
+> 「2G 内存跑 MySQL + Redis + app，必须显式限制内存，否则 MySQL 默认按系统内存的 50% 分配 buffer pool，直接 OOM。我的做法是三层：容器设内存硬上限，MySQL 关掉 performance-schema 省 200MB 并调小 buffer pool，再加 2G swap 兜底。监控上要看 docker stats 和 dmesg 里的 OOM 记录。」
+
+---
+
+## 48. 密钥泄露到 git 历史怎么处理
+
+**核心原则**：一旦进过 git 历史，必须视为已泄露并**轮换**，清理历史只是减少暴露。
+
+**四步处理**
+
+**① 轮换密码**（唯一真正有效的措施）
+
+```sql
+ALTER USER 'root'@'localhost' IDENTIFIED BY '新密码';
+```
+
+**② 重写历史**
+
+```bash
+git filter-branch --force --tree-filter   'sed -i "s/旧密码/REDACTED/g" config/config.yml' -- --all
+```
+
+**③ 清理残留**
+
+`filter-branch` 把旧提交存在 `refs/original/`，reflog 也在，不清理仍能搜到：
+
+```bash
+git for-each-ref --format="%(refname)" refs/original/ | xargs -r -n1 git update-ref -d
+git reflog expire --expire=now --all
+git gc --prune=now --aggressive
+git log --all -S "旧密码"    # 应无输出
+```
+
+**④ 强推**
+
+```bash
+git push --force origin main
+```
+
+**代价**：所有 commit hash 变更，文档里的引用全部失效。
+
+**预防**
+- `.gitignore` 覆盖 `.env`
+- 提交前 `git diff --cached` 检查
+- 用 `gitleaks` / `git-secrets` / GitHub secret scanning 自动拦截
+
+**面试怎么答**
+> 「我在项目里踩过这个坑：数据库密码被写进配置文件提交了。处理分四步：先轮换密码（这是唯一真正有效的），再用 git filter-branch 重写历史，然后清理 refs/original 和 reflog（不清理的话 git log -S 还能搜到），最后强推。代价是所有 commit hash 变了。教训是密钥一旦进过历史就必须轮换，清理历史只是减少暴露。预防上应该用 gitleaks 这类工具在提交前拦截。」
+
+---
+
+## 49. 待补充（随开发进度更新）
+
+- 通知的单元测试（待补）
+- like/follow 接入通知（待做）
+
 
 - Docker 多阶段构建（已完成，见 architecture 第 11 章）
 - CI 流水线（已完成）
