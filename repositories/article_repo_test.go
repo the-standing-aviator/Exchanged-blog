@@ -375,6 +375,11 @@ func TestArticleRepo_Delete_CleansUpRelations(t *testing.T) {
 	assert.Zero(t, favoriteCount, "收藏记录应被硬删除")
 	assert.Zero(t, tagLinkCount, "标签关联应被删除")
 
+	// 冗余计数也应归零：否则文章若被恢复，articles.likes 会与 likes 表漂移
+	var articleAfter models.Article
+	require.NoError(t, db.Unscoped().First(&articleAfter, article.ID).Error)
+	assert.Zero(t, articleAfter.Likes, "删除后 articles.likes 应归零")
+
 	// 通知保留，但 article_id 置空（避免前端跳转到已删除文章）
 	var notifications []models.Notification
 	require.NoError(t, db.Find(&notifications).Error)

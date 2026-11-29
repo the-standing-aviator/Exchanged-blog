@@ -226,8 +226,15 @@ func (r *articleRepository) Delete(id uint) error {
 			return err
 		}
 
-		// 3. 清理点赞记录（硬删除）
+		// 3. 清理点赞记录（硬删除）+ 重置冗余计数。
+		//    点赞记录删了，articles.likes 也必须归零——否则文章若被恢复，
+		//    计数会与 likes 表漂移（审查发现的历史遗留问题）。
 		if err := tx.Where("article_id = ?", id).Delete(&models.Like{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.Article{}).
+			Where("id = ?", id).
+			UpdateColumn("likes", 0).Error; err != nil {
 			return err
 		}
 

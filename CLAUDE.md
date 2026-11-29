@@ -44,8 +44,11 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 
 **用户待办**：
 1. 启动 Docker Desktop 后执行 `docker compose up -d --build` 验证镜像构建
-2. 可选：文章详情/列表的 `likes` 字段改为从缓存读（当前读 `articles.likes`，与 Redis 可能短暂不一致）
-3. 可选：给 like/follow 接入通知（当前只有评论/回复触发通知）
+2. 可选：给个人中心统计提供专门的 Count 方法（当前用「查数据拿 total」，
+   多执行约 3 次不必要 SQL，低频接口影响小）
+
+**通知功能已完整（2026-11-29）**：like/follow 已接入通知，四类通知（评论/回复/点赞/关注）
+全部触发；通知 service 补 8 个单元测试。
 
 **上线前修复（2026-11-29，未提交）**：
 - 删除文章改为事务内级联清理关联数据（点赞/收藏/评论/标签），通知引用置空

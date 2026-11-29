@@ -7,12 +7,6 @@ import (
 	"exchangeapp/repositories"
 )
 
-// 收藏业务错误。ErrArticleNotFound / ErrForbidden 复用已有定义。
-var (
-	// ErrAlreadyFavorited 重复收藏。当前实现选择幂等返回成功。
-	ErrAlreadyFavorited = errors.New("already favorited")
-)
-
 // FavoriteService 收藏业务接口。
 type FavoriteService interface {
 	Favorite(username string, articleID uint) (*dto.FavoriteResponse, error)
