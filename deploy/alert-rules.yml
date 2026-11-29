@@ -1,0 +1,154 @@
+# 告警规则 —— Exchanged-blog
+#
+# 部署位置：被 prometheus.yml 的 rule_files 引用。
+# 告警触发后由 Alertmanager 发送通知（或直接在 Prometheus UI 查看）。
+
+groups:
+  # ============================================================
+  # 可用性：服务是否活着
+  # ============================================================
+  - name: availability
+    interval: 30s
+    rules:
+      # 应用抓取失败：Prometheus 连续 2 次（30 秒）拿不到指标
+      - alert: AppDown
+        expr: up{job="app"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "应用不可达"
+          description: "Prometheus 已连续 1 分钟无法抓取 {{ $labels.instance }} 的指标，服务可能已停止。"
+
+      # 主机不可达
+      - alert: NodeDown
+        expr: up{job="node"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "服务器不可达"
+          description: "node_exporter 已连续 2 分钟无响应，服务器可能宕机。"
+
+  # ============================================================
+  # 错误率：用户是否在遇到错误
+  # ============================================================
+  - name: errors
+    interval: 30s
+    rules:
+      # 5xx 错误率超过 1%（持续 5 分钟）
+      #
+      # 为什么用 rate() 而不是直接看计数：
+      # 计数器只会增长，必须算「每秒增长率」才有意义。
+      # [5m] 是滑动窗口，rate 会算这 5 分钟的平均每秒增量。
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(http_requests_total{job="app",status=~"5.."}[5m]))
+          /
+          sum(rate(http_requests_total{job="app"}[5m]))
+          > 0.01
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "5xx 错误率超过 1%"
+          description: "过去 5 分钟 5xx 错误率为 {{ $value | humanizePercentage }}，用户正在遇到错误。"
+
+      # 4xx 错误率超过 20%（可能是攻击或前端 bug）
+      - alert: High4xxRate
+        expr: |
+          sum(rate(http_requests_total{job="app",status=~"4.."}[5m]))
+          /
+          sum(rate(http_requests_total{job="app"}[5m]))
+          > 0.2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "4xx 错误率异常（{{ $value | humanizePercentage }}）"
+          description: "可能是暴力破解、爬虫或前端调用了错误接口。"
+
+  # ============================================================
+  # 延迟：用户是否在等待
+  # ============================================================
+  - name: latency
+    interval: 30s
+    rules:
+      # P95 延迟超过 500ms
+      #
+      # histogram_quantile 从直方图的桶里估算分位数。
+      # 0.95 表示 P95；le 是桶的上界标签。
+      - alert: HighLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(http_request_duration_seconds_bucket{job="app"}[5m])) by (le)
+          ) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P95 延迟超过 500ms"
+          description: "当前 P95 延迟为 {{ $value }}s，用户可能感觉到卡顿。"
+
+      # P99 延迟超过 2 秒（长尾严重）
+      - alert: HighLatencyP99
+        expr: |
+          histogram_quantile(
+            0.99,
+            sum(rate(http_request_duration_seconds_bucket{job="app"}[5m])) by (le)
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "P99 延迟超过 2s"
+          description: "长尾请求严重，检查是否有慢查询或锁竞争。"
+
+  # ============================================================
+  # 资源：服务器是否快撑不住
+  # ============================================================
+  - name: resources
+    interval: 30s
+    rules:
+      # 磁盘使用率超过 80%
+      - alert: DiskUsageHigh
+        expr: |
+          (1 - node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"}) > 0.8
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "磁盘使用率超过 80%"
+          description: "根分区已用 {{ $value | humanizePercentage }}，请清理日志或镜像。"
+
+      # 内存可用低于 150MB（2G 机器上很危险）
+      - alert: MemoryLow
+        expr: node_memory_MemAvailable_bytes < 150 * 1024 * 1024
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "可用内存低于 150MB"
+          description: "随时可能触发 OOM killer，检查是否有内存泄漏或限制过松。"
+
+      # CPU 使用率超过 85%
+      - alert: CPUHigh
+        expr: |
+          100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CPU 使用率超过 85%"
+          description: "持续高 CPU 可能是死循环、GC 压力或流量突增。"
+
+      # 请求在途数持续偏高（请求堆积）
+      - alert: RequestsInFlightHigh
+        expr: http_requests_in_flight{job="app"} > 100
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "并发请求堆积（{{ $value }}）"
+          description: "后端处理不过来，检查是否被慢查询或外部依赖拖住。"

@@ -1,0 +1,79 @@
+# docker-compose.monitoring.yml —— 监控栈（可选，按需启动）
+#
+# 为什么不合并进 docker-compose.prod.yml：
+#   2G 内存上，监控栈会占用约 300MB。如果主服务已经很紧张，
+#   可以只跑主服务，监控单独启停。
+#
+# 用法：
+#   # 与主服务一起启动（共享网络）
+#   docker compose -f docker-compose.prod.yml -f docker-compose.monitoring.yml up -d
+#
+#   # 只重启监控
+#   docker compose -f docker-compose.prod.yml -f docker-compose.monitoring.yml restart prometheus
+#
+# 内存预算：
+#   Prometheus   ~200M
+#   node-exporter ~20M
+#   合计          ~220M
+#
+#   不装 Grafana（省 150M）——Prometheus 自带 Web UI 够用，
+#   或者用 Grafana Cloud 免费版远程查看。
+
+services:
+  # ---------- Prometheus ----------
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    container_name: blog-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # 保留 7 天数据。2G 机器上不能留太久，否则磁盘和内存都吃紧。
+      - --storage.tsdb.retention.time=7d
+      # 限制内存用量：Prometheus 默认会尽量多吃内存
+      - --storage.tsdb.retention.size=2GB
+      - --web.enable-lifecycle          # 允许热重载配置（curl -X POST /-/reload）
+      - --web.external-url=/prometheus  # 通过 Nginx 子路径访问
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro
+      - prometheus-data:/prometheus
+    # 只绑定本机：通过 Nginx 访问，不直接暴露公网
+    ports:
+      - "127.0.0.1:9090:9090"
+    deploy:
+      resources:
+        limits:
+          memory: 250M
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
+
+  # ---------- node_exporter：主机指标 ----------
+  # 采集 CPU、内存、磁盘、网络。没有它，Prometheus 只能看到应用层指标。
+  node-exporter:
+    image: prom/node-exporter:v1.8.2
+    container_name: blog-node-exporter
+    restart: unless-stopped
+    command:
+      - --path.rootfs=/host
+      - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+    volumes:
+      # 只读挂载宿主机根目录，采集真实的主机指标
+      - /:/host:ro,rslave
+    ports:
+      - "127.0.0.1:9100:9100"
+    deploy:
+      resources:
+        limits:
+          memory: 50M
+    logging:
+      driver: json-file
+      options:
+        max-size: "2m"
+        max-file: "2"
+
+volumes:
+  prometheus-data:

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/gin-gonic/gin"
 )
 
 // 日志配置。
@@ -125,6 +127,10 @@ func (w *rotatingWriter) Close() error {
 // 开发环境：同时写 stdout（方便直接看）和文件。
 // 生产环境：只写文件（stdout 交给容器日志驱动，避免重复）。
 //
+// 同时会重定向 gin 的 DefaultWriter/DefaultErrorWriter——
+// gin 的访问日志和错误日志默认写 os.Stdout，不走标准库 log，
+// 不重定向的话访问日志不会进 app.log。
+//
 // 返回的 close 函数需要在程序退出前调用，确保缓冲区刷盘。
 func InitLogger(logDir string) (func(), error) {
 	w, err := newRotatingWriter(logDir, "app.log")
@@ -140,6 +146,10 @@ func InitLogger(logDir string) (func(), error) {
 
 	log.SetOutput(out)
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
+
+	// gin 的访问日志走自己的 writer，必须单独设置
+	gin.DefaultWriter = out
+	gin.DefaultErrorWriter = out
 
 	return func() { _ = w.Close() }, nil
 }

@@ -8,10 +8,12 @@ import (
 	"exchangeapp/repositories"
 	"exchangeapp/services"
 	"exchangeapp/web"
+	"fmt"
 	"log"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	swaggerFiles "github.com/swaggo/files"
 	ginSwagger "github.com/swaggo/gin-swagger"
 
@@ -23,7 +25,32 @@ import (
 // 这里是整个应用唯一的「依赖装配点」：仓库 → 服务 → 控制器，
 // 各层之间只认接口，所以更换实现只需改这一处。
 func SetupRouter() *gin.Engine {
-	r := gin.Default()
+	// 用 gin.New() 而非 gin.Default()：
+	// Default 会挂上 gin.Logger()，它写 os.Stdout，而我们的日志是
+	// log.SetOutput 到文件的，两者不互通——访问日志会散落在两处。
+	// 改用 gin.New() + 自己指定 Logger 的输出，让访问日志也进 app.log。
+	r := gin.New()
+
+	// Recovery 必须保留：handler panic 时返回 500 而不是让整个进程崩溃。
+	r.Use(gin.Recovery())
+
+	// 访问日志：写到标准库 log（已被 InitLogger 重定向到文件）。
+	// 格式精简为「方法 路径 状态码 耗时 IP」，去掉 gin 默认的彩色输出
+	// （文件里不需要颜色码）。
+	r.Use(gin.LoggerWithFormatter(func(param gin.LogFormatterParams) string {
+		return fmt.Sprintf("%s | %3d | %8s | %-15s | %-6s %s\n",
+			param.TimeStamp.Format("2006-01-02 15:04:05"),
+			param.StatusCode,
+			param.Latency,
+			param.ClientIP,
+			param.Method,
+			param.Path,
+		)
+	}))
+
+	// Prometheus 指标采集中间件：放在最外层，确保所有请求都被记录。
+	// 它会自动跳过 /metrics 和 /healthz，避免监控抓取污染业务指标。
+	r.Use(middleware.PrometheusMetrics())
 
 	// 可信代理配置。
 	//
@@ -40,6 +67,13 @@ func SetupRouter() *gin.Engine {
 
 	pageController := controllers.NewPageController()
 	healthController := controllers.NewHealthController()
+
+	// Prometheus 抓取端点。
+	//
+	// 安全考虑：这个端点会暴露所有路由和指标结构，
+	// 生产环境应该只允许 Prometheus 服务器访问（Nginx 层加 IP 白名单），
+	// 或者改到内网端口。当前配置只监听 127.0.0.1:3000，外网访问不到。
+	r.GET("/metrics", gin.WrapH(promhttp.Handler()))
 
 	// 健康检查放在最前面，且不加任何中间件：
 	// 它要足够轻、足够快，供编排系统高频探测。
