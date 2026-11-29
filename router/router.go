@@ -104,16 +104,16 @@ func SetupRouter() *gin.Engine {
 
 	authService := controllers.NewAuthServiceFromConfig(userRepo)
 	articleService := services.NewArticleService(articleRepo, tagRepo, userRepo)
-	likeService := services.NewLikeService(likeRepo, userRepo, global.RedisDB)
-	favoriteService := services.NewFavoriteService(favoriteRepo, articleRepo, userRepo)
-	followService := services.NewFollowService(followRepo, userRepo)
-	rateService := services.NewExchangeRateService(rateRepo, global.RedisDB)
 
 	// 通知服务先建：评论/点赞/关注都要用它发通知。
 	notifyService := services.NewNotificationService(notifyRepo, userRepo)
 
+	likeService := services.NewLikeService(likeRepo, userRepo, articleRepo, global.RedisDB, notifyService)
+	favoriteService := services.NewFavoriteService(favoriteRepo, articleRepo, userRepo)
+	followService := services.NewFollowService(followRepo, userRepo, notifyService)
+	rateService := services.NewExchangeRateService(rateRepo, global.RedisDB)
+
 	// 评论服务注入 notifier：发评论时触发通知。
-	// like/follow 的通知接入留到后续（需要改它们的构造函数）。
 	commentService := services.NewCommentService(commentRepo, articleRepo, userRepo, notifyService)
 
 	profileService := services.NewProfileService(

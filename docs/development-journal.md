@@ -1029,6 +1029,35 @@ README 里明确标注：这些是**本地压测（压测工具与服务同机�
 - [ ] like/follow 接入通知
 - [ ] 通知的单元测试
 
+### 2026-11-29 · 阶段 8：like/follow 接入通知 + 通知单元测试
+
+**补齐最后两个功能缺口**
+
+1. **like/follow 接入通知**：
+   - LikeService 注入 ArticleRepository（拿文章作者）+ NotificationCreator
+   - FollowService 注入 NotificationCreator
+   - 点赞 → 通知文章作者（type=like）；关注 → 通知被关注者（type=follow）
+   - 只有「真正的新点赞/新关注」才通知，重复操作（ErrDuplicateKey）不重复通知
+
+2. **通知单元测试（8 个）**：
+   - Notify 跳过自己通知自己（同步路径，精确断言）
+   - Notify 异步创建（用 Eventually 轮询等待 goroutine）
+   - UnreadCount / List 返回未读数 / List UnreadOnly 过滤
+   - MarkRead / MarkAllRead / 越权标记返回 ErrNotificationNotFound
+   - List 的文章已删除标记（article_deleted）
+
+**测试基础设施改动**：mockNotifyRepo 加 sync.Mutex——通知的 Notify 用 goroutine
+异步写库，测试里与主 goroutine 并发访问 items，不加锁 `go test -race` 会报数据竞争。
+
+**端到端验证**：
+- bob 点赞 alice 的文章 → alice 收到 type=like 通知 ✅
+- 新用户关注 alice → alice 收到 type=follow 通知（article_id=None）✅
+- 重复关注（bob 早已关注 alice）→ 不重复发通知 ✅
+
+**测试规模**：132 → **145 个**（新增 8 通知 + 4 删除边界 + 1 评论 404，前两项在上一 commit）
+
+**至此四个功能缺口全部补齐，项目功能完整。**
+
 ## 六、已知问题清单（来自初次代码审查）
 
 - [x] JWT Bearer 前缀拼接/解析不匹配，鉴权实际不可用（utils.go）→ 阶段0修复

@@ -5,6 +5,7 @@ import (
 	"exchangeapp/models"
 	"exchangeapp/repositories"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -577,6 +578,7 @@ func (m *mockNotifier) Notify(recipientID, actorID uint, notifyType string, arti
 // ---- NotificationRepository ----
 
 type mockNotifyRepo struct {
+	mu     sync.Mutex
 	items  []models.Notification
 	nextID uint
 }
@@ -585,7 +587,11 @@ func newMockNotifyRepo() *mockNotifyRepo {
 	return &mockNotifyRepo{nextID: 1}
 }
 
+// Create 加锁：通知 service 的 Notify 用 goroutine 异步写库，
+// 测试里会与主 goroutine 并发访问 items，必须加锁避免数据竞争。
 func (m *mockNotifyRepo) Create(n *models.Notification) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	n.ID = m.nextID
 	m.nextID++
 	m.items = append(m.items, *n)
@@ -593,6 +599,8 @@ func (m *mockNotifyRepo) Create(n *models.Notification) error {
 }
 
 func (m *mockNotifyRepo) ListByRecipient(recipientID uint, unreadOnly bool, offset, limit int) ([]models.Notification, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var matched []models.Notification
 	for _, n := range m.items {
 		if n.RecipientID != recipientID {
@@ -615,6 +623,8 @@ func (m *mockNotifyRepo) ListByRecipient(recipientID uint, unreadOnly bool, offs
 }
 
 func (m *mockNotifyRepo) CountUnread(recipientID uint) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	var count int64
 	for _, n := range m.items {
 		if n.RecipientID == recipientID && !n.IsRead {
@@ -625,6 +635,8 @@ func (m *mockNotifyRepo) CountUnread(recipientID uint) (int64, error) {
 }
 
 func (m *mockNotifyRepo) MarkRead(id, recipientID uint) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i := range m.items {
 		if m.items[i].ID == id && m.items[i].RecipientID == recipientID {
 			m.items[i].IsRead = true
@@ -635,6 +647,8 @@ func (m *mockNotifyRepo) MarkRead(id, recipientID uint) error {
 }
 
 func (m *mockNotifyRepo) MarkAllRead(recipientID uint) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	for i := range m.items {
 		if m.items[i].RecipientID == recipientID {
 			m.items[i].IsRead = true

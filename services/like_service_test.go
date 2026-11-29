@@ -1,6 +1,7 @@
 package services_test
 
 import (
+	"exchangeapp/models"
 	"exchangeapp/services"
 	"testing"
 
@@ -38,7 +39,7 @@ func newTestRedis(t *testing.T) (*redis.Client, *miniredis.Miniredis) {
 }
 
 // likeFixture 预置「alice 存在 + 一篇文章」的场景。
-func likeFixture(t *testing.T) (*mockLikeRepo, *mockUserRepo, *redis.Client, *miniredis.Miniredis, uint) {
+func likeFixture(t *testing.T) (*mockLikeRepo, *mockUserRepo, *mockArticleRepo, *redis.Client, *miniredis.Miniredis, uint) {
 	t.Helper()
 
 	userRepo := newMockUserRepo()
@@ -46,15 +47,23 @@ func likeFixture(t *testing.T) (*mockLikeRepo, *mockUserRepo, *redis.Client, *mi
 	userRepo.seed(2, "bob")
 
 	likeRepo := newMockLikeRepo()
+	// 文章 100 的作者是 alice（id=1），供点赞通知逻辑查找作者。
+	// 注意：ID 是 gorm.Model 内嵌字段，struct literal 里不能用字段名初始化，
+	// 需要先创建再赋值。
+	articleRepo := newMockArticleRepo()
+	article := &models.Article{UserID: 1, Title: "文章"}
+	article.ID = 100
+	articleRepo.seed(article)
+
 	rdb, mr := newTestRedis(t)
 
-	return likeRepo, userRepo, rdb, mr, 100 // articleID
+	return likeRepo, userRepo, articleRepo, rdb, mr, 100 // articleID
 }
 
 // TestLike_FirstTime 首次点赞：应返回 liked=true、计数为 1。
 func TestLike_FirstTime(t *testing.T) {
-	likeRepo, userRepo, rdb, _, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, _, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	resp, err := svc.Like("alice", articleID)
 
@@ -68,8 +77,8 @@ func TestLike_FirstTime(t *testing.T) {
 //
 // 这是幂等设计的核心验证：用户双击、网络重试时结果必须一致。
 func TestLike_Idempotent(t *testing.T) {
-	likeRepo, userRepo, rdb, _, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, _, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	first, err := svc.Like("alice", articleID)
 	require.NoError(t, err)
@@ -84,8 +93,8 @@ func TestLike_Idempotent(t *testing.T) {
 
 // TestLike_TwoUsers 两个用户各赞一次：计数应为 2。
 func TestLike_TwoUsers(t *testing.T) {
-	likeRepo, userRepo, rdb, _, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, _, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	_, err := svc.Like("alice", articleID)
 	require.NoError(t, err)
@@ -100,8 +109,8 @@ func TestLike_TwoUsers(t *testing.T) {
 // 关键断言：key 必须被「删除」而不是「更新为新值」。
 // 更新在并发下会导致缓存永久停在旧值，删除则无顺序问题。
 func TestLike_InvalidatesCache(t *testing.T) {
-	likeRepo, userRepo, rdb, mr, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, mr, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	// 先预置一个缓存键，模拟「之前查过」
 	cacheKey := "article:like_count:100"
@@ -123,8 +132,8 @@ func TestLike_InvalidatesCache(t *testing.T) {
 
 // TestUnlike_Idempotent 取消点赞的幂等性。
 func TestUnlike_Idempotent(t *testing.T) {
-	likeRepo, userRepo, rdb, _, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, _, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	_, err := svc.Like("alice", articleID)
 	require.NoError(t, err)
@@ -142,8 +151,8 @@ func TestUnlike_Idempotent(t *testing.T) {
 
 // TestUnlike_NeverLiked 取消一个从未点过的赞：幂等成功。
 func TestUnlike_NeverLiked(t *testing.T) {
-	likeRepo, userRepo, rdb, _, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, _, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	resp, err := svc.Unlike("alice", articleID)
 
@@ -153,8 +162,8 @@ func TestUnlike_NeverLiked(t *testing.T) {
 
 // TestLike_UserNotFound token 有效但用户已不存在。
 func TestLike_UserNotFound(t *testing.T) {
-	likeRepo, userRepo, rdb, _, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, _, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	resp, err := svc.Like("ghost", articleID)
 
@@ -165,8 +174,8 @@ func TestLike_UserNotFound(t *testing.T) {
 
 // TestGetStatus 查询点赞状态。
 func TestGetStatus(t *testing.T) {
-	likeRepo, userRepo, rdb, _, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, _, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	// 未点赞
 	status, err := svc.GetStatus("alice", articleID)
@@ -188,8 +197,8 @@ func TestGetStatus(t *testing.T) {
 //
 // 这是缓存的根本目的：减少数据库压力。如果命中缓存还查库，缓存就白做了。
 func TestLike_CacheHit(t *testing.T) {
-	likeRepo, userRepo, rdb, mr, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, mr, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	// 先点赞一次，让缓存被回填
 	_, err := svc.Like("alice", articleID)
@@ -214,8 +223,8 @@ func TestLike_CacheHit(t *testing.T) {
 //
 // 这是「缓存是加速层不是必需层」的直接验证。
 func TestLike_RedisDownDegrades(t *testing.T) {
-	likeRepo, userRepo, rdb, mr, articleID := likeFixture(t)
-	svc := services.NewLikeService(likeRepo, userRepo, rdb)
+	likeRepo, userRepo, articleRepo, rdb, mr, articleID := likeFixture(t)
+	svc := services.NewLikeService(likeRepo, userRepo, articleRepo, rdb, &mockNotifier{})
 
 	// 先点赞一次，让数据落库
 	_, err := svc.Like("alice", articleID)

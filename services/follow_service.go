@@ -3,6 +3,7 @@ package services
 import (
 	"errors"
 	"exchangeapp/dto"
+	"exchangeapp/models"
 	"exchangeapp/repositories"
 )
 
@@ -30,10 +31,20 @@ type FollowService interface {
 type followService struct {
 	followRepo repositories.FollowRepository
 	userRepo   repositories.UserRepository
+	// notifier 可选：为 nil 时不发通知（测试里可以不注入）。
+	notifier NotificationCreator
 }
 
-func NewFollowService(followRepo repositories.FollowRepository, userRepo repositories.UserRepository) FollowService {
-	return &followService{followRepo: followRepo, userRepo: userRepo}
+func NewFollowService(
+	followRepo repositories.FollowRepository,
+	userRepo repositories.UserRepository,
+	notifier NotificationCreator,
+) FollowService {
+	return &followService{
+		followRepo: followRepo,
+		userRepo:   userRepo,
+		notifier:   notifier,
+	}
 }
 
 // Follow 关注某人。
@@ -63,8 +74,18 @@ func (s *followService) Follow(username string, targetID uint) (*dto.FollowRespo
 
 	// 3. 创建关注；已关注时幂等成功
 	err = s.followRepo.Create(me.ID, targetID)
-	if err != nil && !errors.Is(err, repositories.ErrDuplicateKey) {
-		return nil, err
+	if err != nil {
+		if errors.Is(err, repositories.ErrDuplicateKey) {
+			// 重复关注：幂等成功，但不再发一次通知（否则反复关注刷爆通知）
+		} else {
+			return nil, err
+		}
+	} else {
+		// 真正的新关注才通知被关注者。
+		// 关注类通知没有文章/评论，articleID 和 commentID 都传 nil。
+		if s.notifier != nil {
+			s.notifier.Notify(targetID, me.ID, models.NotifyFollow, nil, nil)
+		}
 	}
 
 	return &dto.FollowResponse{Following: true}, nil

@@ -13,15 +13,6 @@ import (
 	"github.com/go-redis/redis"
 )
 
-// 点赞业务错误。复用已有的 ErrArticleNotFound，新增两个语义化错误。
-var (
-	// ErrAlreadyLiked 重复点赞。当前实现选择幂等返回成功（见 Like 方法注释），
-	// 保留此错误以便将来需要严格报错时使用。
-	ErrAlreadyLiked = errors.New("already liked")
-	// ErrNotLiked 取消一个未点过的赞。
-	ErrNotLiked = errors.New("not liked")
-)
-
 const (
 	// likeCountTTLBase 缓存基础存活时间。
 	likeCountTTLBase = 5 * time.Minute
@@ -47,20 +38,27 @@ type LikeService interface {
 }
 
 type likeService struct {
-	likeRepo repositories.LikeRepository
-	userRepo repositories.UserRepository
-	rdb      *redis.Client
+	likeRepo    repositories.LikeRepository
+	userRepo    repositories.UserRepository
+	articleRepo repositories.ArticleRepository
+	rdb         *redis.Client
+	// notifier 可选：为 nil 时不发通知（测试里可以不注入）。
+	notifier NotificationCreator
 }
 
 func NewLikeService(
 	likeRepo repositories.LikeRepository,
 	userRepo repositories.UserRepository,
+	articleRepo repositories.ArticleRepository,
 	rdb *redis.Client,
+	notifier NotificationCreator,
 ) LikeService {
 	return &likeService{
-		likeRepo: likeRepo,
-		userRepo: userRepo,
-		rdb:      rdb,
+		likeRepo:    likeRepo,
+		userRepo:    userRepo,
+		articleRepo: articleRepo,
+		rdb:         rdb,
+		notifier:    notifier,
 	}
 }
 
@@ -86,6 +84,10 @@ func (s *likeService) Like(username string, articleID uint) (*dto.LikeResponse, 
 	case err == nil:
 		// 落库成功，让缓存失效
 		s.invalidateCount(articleID)
+		// 发通知：点赞文章，通知文章作者。
+		// 只有「真正的新点赞」才通知，重复点赞（ErrDuplicateKey）不通知，
+		// 否则用户反复点击会刷爆作者的通知。
+		s.notifyArticleAuthor(user.ID, articleID)
 
 	case errors.Is(err, repositories.ErrDuplicateKey):
 		// 已点过赞：幂等成功，不重复计数
@@ -105,6 +107,26 @@ func (s *likeService) Like(username string, articleID uint) (*dto.LikeResponse, 
 		return nil, err
 	}
 	return &dto.LikeResponse{Liked: true, Likes: likes}, nil
+}
+
+// notifyArticleAuthor 点赞后通知文章作者。
+//
+// 为什么单独抽一个方法：通知是「附加价值」，它失败或拿不到作者时
+// 都不应该影响点赞主流程。这里静默处理所有异常——文章刚好被并发删除、
+// notifier 为 nil、通知写失败，都只记日志或不处理，不让点赞报错。
+func (s *likeService) notifyArticleAuthor(actorID, articleID uint) {
+	if s.notifier == nil {
+		return
+	}
+
+	article, err := s.articleRepo.FindByID(articleID)
+	if err != nil {
+		// 文章刚好被并发删除，拿不到作者，跳过通知
+		return
+	}
+
+	// Notify 内部会跳过「自己点赞自己」的情况
+	s.notifier.Notify(article.UserID, actorID, models.NotifyLike, &articleID, nil)
 }
 
 // Unlike 取消点赞。同样幂等：没点过赞时返回 liked=false，不报错。

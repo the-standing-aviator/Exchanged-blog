@@ -21,7 +21,7 @@ func followFixture(t *testing.T) (*mockFollowRepo, *mockUserRepo) {
 }
 
 func newFollowService(followRepo *mockFollowRepo, userRepo *mockUserRepo) services.FollowService {
-	return services.NewFollowService(followRepo, userRepo)
+	return services.NewFollowService(followRepo, userRepo, &mockNotifier{})
 }
 
 // TestFollow_Success 关注成功。
