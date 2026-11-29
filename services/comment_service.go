@@ -175,6 +175,18 @@ func (s *commentService) Create(username string, articleID uint, req dto.CreateC
 //  2. 查一页顶级评论
 //  3. 用 parent_id IN (?) 批量查这一页的所有回复
 func (s *commentService) List(articleID uint, query dto.CommentListQuery) (*dto.CommentListResponse, error) {
+	// 先校验文章存在。
+	//
+	// 为什么必须有这一步：Create 时校验了，List 漏掉的话会出现
+	// 「文章 404 但评论列表 200」的不一致——已删除文章的评论仍能通过
+	// 已知 URL 访问到。这是个真实的 bug，由上线前审查发现。
+	if _, err := s.articleRepo.FindByID(articleID); err != nil {
+		if errors.Is(err, repositories.ErrNotFound) {
+			return nil, ErrArticleNotFound
+		}
+		return nil, err
+	}
+
 	// 归一化分页参数（与文章列表保持一致的策略）
 	query.Page, query.PageSize = normalizePaging(query.Page, query.PageSize)
 

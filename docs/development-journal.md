@@ -992,6 +992,43 @@ README 里明确标注：这些是**本地压测（压测工具与服务同机�
 - README 新增「性能」章节：方法、结果、缓存对照、数据说明、已知限制
 - interview-notes 新增知识点：怎么测、怎么看、怎么讲，含自己踩的坑
 
+### 2026-11-29 · 上线前修复：删除清理与评论/通知边界
+
+**上线前审查发现的 2 个 bug + 1 个设计缺口**
+
+| # | 问题 | 严重性 |
+|---|------|--------|
+| 1 | 删除文章只软删除本身，点赞/评论/收藏/标签关联成为孤儿数据 | 高 |
+| 2 | 已删除文章的评论列表仍返回 200（Create 校验了、List 漏了） | 中 |
+| 3 | 通知引用已删除文章，`article_title` 为空但 `article_id` 仍在 → 前端死链 | 中 |
+
+**修复内容**
+
+1. `ArticleRepository.Delete` 改为事务内级联清理：
+   - 点赞/收藏/评论/标签关联 → 硬删除
+   - 通知 → 保留记录，`article_id`/`comment_id` 置 NULL
+   - 踩了三个外键坑（详见 troubleshooting #45）：通知外键 RESTRICT、
+     评论自关联、MySQL Error 1093
+2. `CommentService.List` 补文章存在性校验，返回 404 而非空列表
+3. 通知 DTO 加 `article_deleted` 字段，前端据此刻断是否渲染跳转链接
+
+**回归测试**
+
+- `TestList_ArticleNotFound`：评论列表对不存在文章返回 404
+- `TestArticleRepo_Delete_CleansUpRelations`：验证四类关联清理 + 通知引用置空
+- `TestArticleRepo_Delete_NotFound` / `_Idempotent`：删除边界
+
+**发现的测试基础设施缺口**：`setup_test.go` 的 AutoMigrate 和清表列表漏了
+`Notification` 表，导致集成测试报「Table doesn't exist」。已补上。
+
+**上线前审查的价值**：这三个问题在正常开发流程中都不会被发现——
+没人会去删文章、没人会通过已知 URL 访问已删除文章的评论。
+只有站在「上线后用户会怎么用」的角度审查，才能暴露。
+
+**待办（不阻塞上线）**
+- [ ] like/follow 接入通知
+- [ ] 通知的单元测试
+
 ## 六、已知问题清单（来自初次代码审查）
 
 - [x] JWT Bearer 前缀拼接/解析不匹配，鉴权实际不可用（utils.go）→ 阶段0修复

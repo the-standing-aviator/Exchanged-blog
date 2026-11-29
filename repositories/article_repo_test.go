@@ -319,3 +319,90 @@ func TestArticleRepo_FindByIDs_PreloadsTagsAndAuthor(t *testing.T) {
 	assert.Equal(t, "alice", articles[0].Author.Username, "应预加载作者")
 	assert.Len(t, articles[0].Tags, 1, "应预加载标签")
 }
+
+// TestArticleRepo_Delete_CleansUpRelations 删除文章时应清理关联数据。
+//
+// 这是上线前审查发现的真实问题：删除文章后，点赞/评论/收藏全部
+// 留在库里成为孤儿数据。后果是点赞统计虚高、评论可通过已知 URL
+// 访问、收藏表持续膨胀。
+func TestArticleRepo_Delete_CleansUpRelations(t *testing.T) {
+	db := setupTestDB(t)
+	alice := seedUser(t, db, "alice")
+	bob := seedUser(t, db, "bob")
+
+	articleRepo := repositories.NewArticleRepository(db)
+	likeRepo := repositories.NewLikeRepository(db)
+	commentRepo := repositories.NewCommentRepository(db)
+	favoriteRepo := repositories.NewFavoriteRepository(db)
+	notifyRepo := repositories.NewNotificationRepository(db)
+
+	// 准备一篇文章 + 各种关联数据
+	article := &models.Article{Title: "将被删除", Content: "内容", UserID: alice.ID}
+	require.NoError(t, articleRepo.CreateWithTags(article, []models.Tag{{Name: "测试"}}))
+
+	require.NoError(t, likeRepo.CreateAndIncrement(&models.Like{UserID: bob.ID, ArticleID: article.ID}))
+	require.NoError(t, commentRepo.Create(&models.Comment{
+		ArticleID: article.ID, UserID: bob.ID, Content: "评论",
+	}))
+	require.NoError(t, favoriteRepo.Create(bob.ID, article.ID))
+
+	// 先建评论，让通知能引用它
+	comment := &models.Comment{ArticleID: article.ID, UserID: bob.ID, Content: "评论"}
+	require.NoError(t, commentRepo.Create(comment))
+
+	// 两条通知：一条只引用文章，一条同时引用文章和评论
+	require.NoError(t, notifyRepo.Create(&models.Notification{
+		RecipientID: alice.ID, ActorID: bob.ID, Type: models.NotifyComment,
+		ArticleID: &article.ID,
+	}))
+	require.NoError(t, notifyRepo.Create(&models.Notification{
+		RecipientID: alice.ID, ActorID: bob.ID, Type: models.NotifyReply,
+		ArticleID: &article.ID, CommentID: &comment.ID,
+	}))
+
+	// 删除文章
+	require.NoError(t, articleRepo.Delete(article.ID))
+
+	// 断言：所有关联数据都被清理
+	var likeCount, commentCount, favoriteCount, tagLinkCount int64
+	require.NoError(t, db.Model(&models.Like{}).Where("article_id = ?", article.ID).Count(&likeCount).Error)
+	require.NoError(t, db.Unscoped().Model(&models.Comment{}).Where("article_id = ?", article.ID).Count(&commentCount).Error)
+	require.NoError(t, db.Model(&models.Favorite{}).Where("article_id = ?", article.ID).Count(&favoriteCount).Error)
+	require.NoError(t, db.Table("article_tags").Where("article_id = ?", article.ID).Count(&tagLinkCount).Error)
+
+	assert.Zero(t, likeCount, "点赞记录应被硬删除")
+	assert.Zero(t, commentCount, "评论应被硬删除（含软删除的）")
+	assert.Zero(t, favoriteCount, "收藏记录应被硬删除")
+	assert.Zero(t, tagLinkCount, "标签关联应被删除")
+
+	// 通知保留，但 article_id 置空（避免前端跳转到已删除文章）
+	var notifications []models.Notification
+	require.NoError(t, db.Find(&notifications).Error)
+	require.Len(t, notifications, 2, "两条通知都应保留")
+	for _, n := range notifications {
+		assert.Nil(t, n.ArticleID, "通知的 article_id 应被置空")
+		assert.Nil(t, n.CommentID, "通知的 comment_id 应被置空")
+	}
+}
+
+// TestArticleRepo_Delete_NotFound 删除不存在的文章应返回 ErrNotFound。
+func TestArticleRepo_Delete_NotFound(t *testing.T) {
+	db := setupTestDB(t)
+	repo := repositories.NewArticleRepository(db)
+
+	err := repo.Delete(99999)
+	assert.ErrorIs(t, err, repositories.ErrNotFound)
+}
+
+// TestArticleRepo_Delete_Idempotent 重复删除：第二次返回 ErrNotFound。
+func TestArticleRepo_Delete_Idempotent(t *testing.T) {
+	db := setupTestDB(t)
+	alice := seedUser(t, db, "alice")
+	article := seedArticle(t, db, alice.ID, "文章")
+	repo := repositories.NewArticleRepository(db)
+
+	require.NoError(t, repo.Delete(article.ID))
+
+	err := repo.Delete(article.ID)
+	assert.ErrorIs(t, err, repositories.ErrNotFound, "重复删除应返回 ErrNotFound")
+}

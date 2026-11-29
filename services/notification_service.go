@@ -166,9 +166,19 @@ func toNotificationResponse(n *models.Notification) dto.NotificationResponse {
 		CreatedAt: n.CreatedAt,
 	}
 
-	// 文章标题：文章可能已被删除，此时 Article 为零值
-	if n.Article != nil && n.Article.ID != 0 {
+	// 文章标题与「文章是否已删除」。
+	//
+	// 两种情况都要处理：
+	//  1. article_id 为 NULL —— 文章删除时被清理逻辑置空，明确知道文章没了
+	//  2. article_id 有值但 Preload 拿不到 —— 历史数据或并发删除的残留
+	// 两种都标记 ArticleDeleted，前端据此不渲染「查看原文」链接，
+	// 避免用户点进去 404。
+	if n.ArticleID == nil {
+		resp.ArticleDeleted = true
+	} else if n.Article != nil && n.Article.ID != 0 {
 		resp.ArticleTitle = n.Article.Title
+	} else {
+		resp.ArticleDeleted = true
 	}
 
 	// 评论摘要：截断到 40 个字符，前端列表里够用

@@ -24,6 +24,10 @@ type ArticleRepository interface {
 	ListByIDsOrdered(ids []uint) ([]models.Article, error)
 	// UpdateWithTags 在同一事务内更新文章字段并替换标签关联。
 	UpdateWithTags(article *models.Article, tags []models.Tag) error
+	// Delete 软删除文章，并在同一事务内清理它的关联数据。
+	//
+	// 为什么必须清理：文章删了但点赞/评论/收藏还留着，会成为孤儿数据——
+	// 点赞数统计会虚高、评论列表通过已知 URL 仍可访问、收藏表持续膨胀。
 	Delete(id uint) error
 }
 
@@ -180,6 +184,94 @@ func (r *articleRepository) UpdateWithTags(article *models.Article, tags []model
 	})
 }
 
+// Delete 软删除文章，并清理关联数据。
+//
+// 清理策略：
+//   - 点赞 / 收藏 / 评论 / 标签关联 → 硬删除
+//     这些都是「文章附属物」，文章没了它们没有独立价值。
+//     评论硬删而不是软删：文章本身都不可见了，评论占位毫无意义。
+//   - 通知 → 保留记录但把 article_id 置 NULL
+//     通知是「用户的历史消息」，不该因为文章被删就消失；
+//     但要让前端知道原文已不可访问（article_id 为 null 时不渲染跳转链接）。
+//
+// 全部放在一个事务里：任何一步失败都整体回滚，
+// 避免出现「文章删了但点赞还在」的中间状态。
 func (r *articleRepository) Delete(id uint) error {
-	return r.db.Delete(&models.Article{}, id).Error
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		// 1. 先确认文章存在且未被删除，避免对已删除文章重复清理
+		var count int64
+		if err := tx.Model(&models.Article{}).Where("id = ?", id).Count(&count).Error; err != nil {
+			return err
+		}
+		if count == 0 {
+			return ErrNotFound
+		}
+
+		// 2. 通知：保留记录，但先断开文章与评论的引用。
+		//    必须放在最前面：notifications 有外键指向 articles 和 comments，
+		//    不先置空的话，下面删评论/文章会因外键 RESTRICT 而失败。
+		//    用 UpdateColumn 而非 Update，避免触发模型的钩子。
+		if err := tx.Model(&models.Notification{}).
+			Where("article_id = ?", id).
+			UpdateColumn("article_id", nil).Error; err != nil {
+			return err
+		}
+		// 通知里的评论也要断开：评论即将被硬删除。
+		// 用子查询会触发 MySQL Error 1093（不能 UPDATE 和 FROM 同一张表
+		// 的不同目标），这里查的是 comments、改的是 notifications，
+		// 是两张表，所以子查询是安全的。
+		if err := tx.Model(&models.Notification{}).
+			Where("comment_id IN (SELECT id FROM comments WHERE article_id = ?)", id).
+			UpdateColumn("comment_id", nil).Error; err != nil {
+			return err
+		}
+
+		// 3. 清理点赞记录（硬删除）
+		if err := tx.Where("article_id = ?", id).Delete(&models.Like{}).Error; err != nil {
+			return err
+		}
+
+		// 4. 清理收藏记录（硬删除）
+		if err := tx.Where("article_id = ?", id).Delete(&models.Favorite{}).Error; err != nil {
+			return err
+		}
+
+		// 5. 清理评论（硬删除）。
+		//    注意用 Unscoped：否则软删除的评论仍留在库里，成为孤儿。
+		//
+		//    外键坑：评论有自关联 fk_comments_reply_to（reply_to_id 指向
+		//    另一条评论），删除时若被引用的评论先删会外键冲突。
+		//    所以先查出这批评论 ID，断开它们之间的 reply_to_id 引用，再删除。
+		//
+		//    用 Go 切片而非子查询传参：MySQL 不允许在 UPDATE 的 WHERE
+		//    里用子查询引用同一张表（Error 1093）。
+		var commentIDs []uint
+		if err := tx.Model(&models.Comment{}).
+			Unscoped().
+			Where("article_id = ?", id).
+			Pluck("id", &commentIDs).Error; err != nil {
+			return err
+		}
+
+		if len(commentIDs) > 0 {
+			// 先断开这些评论之间的 reply_to_id 引用
+			if err := tx.Model(&models.Comment{}).
+				Where("reply_to_id IN ?", commentIDs).
+				UpdateColumn("reply_to_id", nil).Error; err != nil {
+				return err
+			}
+		}
+
+		if err := tx.Unscoped().Where("article_id = ?", id).Delete(&models.Comment{}).Error; err != nil {
+			return err
+		}
+
+		// 6. 清理标签关联（中间表）
+		if err := tx.Exec("DELETE FROM article_tags WHERE article_id = ?", id).Error; err != nil {
+			return err
+		}
+
+		// 7. 最后软删除文章本身
+		return tx.Delete(&models.Article{}, id).Error
+	})
 }

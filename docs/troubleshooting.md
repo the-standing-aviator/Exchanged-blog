@@ -2185,3 +2185,125 @@ sysctl vm.swappiness=10
 - **小内存机器上，所有服务都要显式限制内存**。默认配置是按"独占整台机器"设计的。
 - MySQL 的 `performance-schema` 是隐藏的内存大户，诊断需求不强的场景应该关掉。
 - 监控 `docker stats` 和 `dmesg | grep -i killed` 能及早发现 OOM。
+
+---
+
+## 45. 删除文章时级联清理关联数据：三个外键坑
+
+**现象（上线前审查发现）**
+删除文章只做了 `db.Delete(&Article{}, id)`，点赞/评论/收藏/标签关联全部留在库里成为孤儿数据：
+
+```
+删除文章后：
+- 点赞记录还在 → 点赞统计虚高
+- 评论还能通过已知 URL 访问 → 文章 404 但评论 200，逻辑不一致
+- 收藏表持续膨胀
+```
+
+**修复方案**
+在同一事务内清理关联数据，但顺序有讲究——踩了三个外键坑。
+
+**坑 1：通知外键 RESTRICT 导致删评论失败**
+
+`notifications` 表有 `article_id` 和 `comment_id` 两个外键指向 articles/comments，删除规则是 `NO ACTION`（等价 RESTRICT）。
+
+如果先删评论，而通知还在引用它，MySQL 会拒绝：
+
+```
+Error: violates foreign key constraint
+```
+
+**解决**：把「断开通知引用」放在**最前面**，先 `UpdateColumn("article_id", nil)` 和 `comment_id`，再删其他。
+
+**坑 2：评论自关联外键导致互相引用**
+
+`comments` 有自关联外键 `fk_comments_reply_to`（`reply_to_id` 指向另一条评论）。
+
+如果评论 A 的 `reply_to_id` 指向评论 B，删除 B 时 A 还在引用它，同样报外键错误。
+
+**解决**：先查出该文章下所有评论 ID，批量断开它们之间的 `reply_to_id`，再统一删除。
+
+**坑 3：MySQL Error 1093 —— 不能 UPDATE 和 FROM 同一张表**
+
+断开 `reply_to_id` 时，一开始写成：
+
+```go
+tx.Model(&models.Comment{}).
+    Where("reply_to_id IN (SELECT id FROM comments WHERE article_id = ?)", id).
+    UpdateColumn("reply_to_id", nil)
+```
+
+报错：
+
+```
+Error 1093: You can't specify target table 'comments' for update in FROM clause
+```
+
+**根因**：MySQL 不允许在 UPDATE 的 WHERE 子查询里引用**正在被更新的同一张表**。
+
+**解决**：分两步——先用 `Pluck` 把 ID 查出来（Go 切片），再 `IN ?` 传参：
+
+```go
+var commentIDs []uint
+tx.Model(&models.Comment{}).Unscoped().Where("article_id = ?", id).Pluck("id", &commentIDs)
+if len(commentIDs) > 0 {
+    tx.Model(&models.Comment{}).Where("reply_to_id IN ?", commentIDs).UpdateColumn("reply_to_id", nil)
+}
+```
+
+**注意**：通知的 `comment_id` 清理用了 `WHERE comment_id IN (SELECT id FROM comments ...)`，这个是安全的——因为查询的是 `comments` 表、更新的是 `notifications` 表，是两张不同的表，不触发 1093。
+
+**清理策略总结**
+
+| 数据 | 处理 | 理由 |
+|------|------|------|
+| 文章 | 软删除 | 当前语义，可恢复 |
+| 点赞/收藏/评论/标签关联 | 硬删除 | 文章附属物，无独立价值 |
+| 通知 | 保留记录，引用置 NULL | 是用户历史消息，不该消失；但断掉死链 |
+
+**教训**
+- **删除有外键关联的实体时，必须先梳理完整的依赖图**。本项目有 8 个外键，删除顺序错了任何一环都会报错。
+- `NO ACTION`（RESTRICT）外键在开发时「看起来没问题」，一旦做级联清理就会暴露。要么显式声明 `ON DELETE CASCADE/SET NULL`，要么手动按依赖顺序清理。
+- MySQL 的 Error 1093（同表 UPDATE+子查询）是个经典坑，解法永远是「先查出来，再传参」。
+- 自关联（表指向自己）在删除时最容易出问题，因为「删除谁」和「谁引用谁」在同一张表里纠缠。
+
+---
+
+## 46. 通知里引用已删除的文章：死链问题
+
+**现象**
+文章被作者删除后，之前产生的通知仍指向它：
+
+```json
+{"type":"reply","article_id":2,"article_title":""}
+```
+
+`article_title` 是空字符串（Preload 拿不到已删除文章），但 `article_id` 还在——前端渲染「查看原文」按钮，用户点进去 404。
+
+**根因**
+通知的 DTO 转换只处理了「文章标题为空」，没处理「文章已删除」这个语义，前端无从判断是否该显示跳转链接。
+
+**解决**
+在 `NotificationResponse` 加 `article_deleted` 字段：
+
+```go
+if n.ArticleID == nil {
+    resp.ArticleDeleted = true            // 删除文章时引用被置空
+} else if n.Article != nil && n.Article.ID != 0 {
+    resp.ArticleTitle = n.Article.Title    // 文章还在，正常显示
+} else {
+    resp.ArticleDeleted = true            // 历史数据或并发删除的残留
+}
+```
+
+三种情况都覆盖：
+1. `article_id` 为 NULL → 清理逻辑置空，明确知道文章没了
+2. `article_id` 有值且 Preload 拿到 → 正常
+3. `article_id` 有值但 Preload 拿不到 → 历史残留，同样标记已删除
+
+前端据此不渲染「查看原文」链接，避免死链。
+
+**教训**
+- **关联数据被删除后，引用它的「快照类」数据要显式处理**。通知是快照（记录「当时发生了什么」），但它引用的实体可能已经消失。
+- 判断「实体是否还存在」要用 `ID != 0` 而非 `!= nil`——GORM 的 Preload 在关联不存在时留零值结构体，指针本身不为 nil。
+- 这类问题在开发阶段测不出来（不会删文章），上线后用户一删文章就暴露。**删除路径的边界场景最容易被测试遗漏**。

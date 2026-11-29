@@ -17,6 +17,9 @@ type NotificationResponse struct {
 	// ArticleID / ArticleTitle 关联文章。关注类通知为 null。
 	ArticleID    *uint  `json:"article_id"`
 	ArticleTitle string `json:"article_title,omitempty"`
+	// ArticleDeleted 文章已被作者删除。前端据此不渲染「查看原文」链接，
+	// 避免用户点进去 404。关注类通知没有文章，此字段为 false。
+	ArticleDeleted bool `json:"article_deleted,omitempty"`
 
 	// CommentID 关联评论，便于前端点击跳转到对应楼。
 	CommentID *uint `json:"comment_id"`

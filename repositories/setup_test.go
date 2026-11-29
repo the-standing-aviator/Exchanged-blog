@@ -53,6 +53,7 @@ func setupTestDB(t *testing.T) *gorm.DB {
 		&models.Comment{},
 		&models.Favorite{},
 		&models.Follow{},
+		&models.Notification{},
 		&models.ExchangeRate{},
 	); err != nil {
 		t.Fatalf("迁移表结构失败: %v", err)
@@ -91,6 +92,7 @@ func cleanAllTables(t *testing.T, db *gorm.DB) {
 		"comments",
 		"favorites",
 		"follows",
+		"notifications",
 		"articles",
 		"tags",
 		"exchange_rates",

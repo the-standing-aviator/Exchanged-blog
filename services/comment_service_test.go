@@ -298,3 +298,18 @@ func TestCreateComment_UserNotFound(t *testing.T) {
 	assert.ErrorIs(t, err, repositories.ErrNotFound)
 	assert.Zero(t, commentRepo.createCalls)
 }
+
+// TestList_ArticleNotFound 文章不存在时，评论列表应返回 404 而不是空列表。
+//
+// 这是一个真实 bug 的回归测试：List 原本没校验文章存在性，
+// 导致「文章已删除但评论列表仍返回 200」，逻辑不一致。
+func TestList_ArticleNotFound(t *testing.T) {
+	commentRepo, articleRepo, userRepo := commentFixture(t)
+	svc := newCommentService(commentRepo, articleRepo, userRepo)
+
+	resp, err := svc.List(99999, dto.CommentListQuery{})
+
+	assert.Nil(t, resp)
+	assert.ErrorIs(t, err, services.ErrArticleNotFound,
+		"文章不存在时应返回 404，而不是返回空评论列表")
+}
