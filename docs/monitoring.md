@@ -46,7 +46,7 @@
 
 1. 注册后添加监控
 2. 监控类型选 **HTTP(s)**
-3. URL 填 `https://blog.你的域名.com/healthz`
+3. URL 填 `https://chatbrutuce.xyz/healthz`
 4. 间隔选 **5 分钟**
 5. 告警方式勾选**邮件**（有微信/短信更好）
 6. 高级设置里加一条：**响应内容包含 `"status":"ok"`**
@@ -200,7 +200,7 @@ http_requests_in_flight 3
 
 ### 3.3 常用查询（PromQL）
 
-在 Prometheus UI（`http://你的域名/prometheus/`）的查询框里输入：
+在 Prometheus UI（`http://chatbrutuce.xyz/prometheus/`）的查询框里输入：
 
 ```promql
 # 每秒请求数（QPS）
@@ -244,7 +244,7 @@ sudo htpasswd -c /etc/nginx/.htpasswd admin
 sudo systemctl reload nginx
 ```
 
-访问 `https://你的域名/prometheus/`，输入账号密码。
+访问 `https://chatbrutuce.xyz/prometheus/`，输入账号密码。
 
 > **为什么加认证**：Prometheus UI 能查所有指标，暴露了接口结构和流量模式，是侦察信息源。
 
@@ -298,7 +298,7 @@ Prometheus 自身不发通知，需要 **Alertmanager**。
 
 ```bash
 # 健康检查
-curl -s https://你的域名/healthz | jq
+curl -s https://chatbrutuce.xyz/healthz | jq
 
 # 容器状态
 docker compose -f docker-compose.prod.yml ps
@@ -327,7 +327,7 @@ dmesg | grep -i "killed process" | tail -5
 
 ```bash
 # 从外部压测（在你本地电脑执行）
-./deploy/benchmark.sh https://你的域名
+./deploy/benchmark.sh https://chatbrutuce.xyz
 
 # 看当前 QPS（Prometheus）
 # sum(rate(http_requests_total[1m]))

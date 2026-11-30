@@ -267,7 +267,7 @@ go tool cover -html=coverage.out
 ```bash
 go install github.com/rakyll/hey@latest
 ./deploy/benchmark.sh                    # 压本地
-./deploy/benchmark.sh https://你的域名    # 压服务器
+./deploy/benchmark.sh https://chatbrutuce.xyz    # 压服务器
 ```
 
 ### 结果（本地，50 并发，3000 请求）
@@ -297,7 +297,7 @@ go install github.com/rakyll/hey@latest
 >
 > 它的价值在于**相对比较**（如缓存命中 vs 未命中、改代码前后），而不是绝对性能承诺。
 >
-> 部署到服务器后，从本地用 `./deploy/benchmark.sh https://你的域名` 重新测，那才是可对外引用的数字。
+> 部署到服务器后，从本地用 `./deploy/benchmark.sh https://chatbrutuce.xyz` 重新测，那才是可对外引用的数字。
 
 ### 已知性能限制
 

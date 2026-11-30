@@ -3,7 +3,7 @@
 #
 # 用法：
 #   ./deploy/benchmark.sh                    # 压本地 127.0.0.1:3000
-#   ./deploy/benchmark.sh https://你的域名    # 压远程服务器
+#   ./deploy/benchmark.sh https://chatbrutuce.xyz    # 压远程服务器
 #
 # 前置：
 #   go install github.com/rakyll/hey@latest

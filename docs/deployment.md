@@ -47,10 +47,21 @@
 | 域名 | 已添加 A 记录指向服务器公网 IP |
 | 本地 | 能把代码 push 到 GitHub（服务器从 GitHub 拉代码） |
 
+**DNS 配置**（在域名服务商控制台操作）：
+
+本项目用**根域名** `chatbrutuce.xyz`，需要一条指向服务器的 **A 记录**：
+
+| 记录类型 | 主机记录 | 记录值 | TTL |
+|---------|---------|--------|-----|
+| A | `@`（或留空，代表根域名） | 你的服务器公网 IP | 600 |
+
+> 已经有根域名 A 记录的话不用重复添加。certbot 申请证书前会验证域名确实指向这台服务器。
+
 **验证域名解析**（在本地执行）：
 
 ```bash
-dig +short blog.你的域名.com
+ping -n 1 chatbrutuce.xyz     # Windows
+dig +short chatbrutuce.xyz    # Linux / macOS
 # 应该输出你的服务器公网 IP
 ```
 
@@ -193,10 +204,8 @@ curl http://127.0.0.1:3000/api/articles
 ### 3.1 配置站点
 
 ```bash
-# 复制配置并改域名
+# 复制配置（里面已经写好了 chatbrutuce.xyz，无需修改）
 sudo cp deploy/nginx.conf /etc/nginx/sites-available/blog.conf
-sudo vim /etc/nginx/sites-available/blog.conf
-# 把 blog.example.com 全部替换成你的真实域名（共 3 处）
 
 # 启用站点
 sudo ln -s /etc/nginx/sites-available/blog.conf /etc/nginx/sites-enabled/
@@ -214,7 +223,7 @@ sudo systemctl reload nginx
 ### 3.2 申请 HTTPS 证书
 
 ```bash
-sudo certbot --nginx -d blog.你的域名.com
+sudo certbot --nginx -d chatbrutuce.xyz
 ```
 
 **交互提示**：
@@ -242,13 +251,13 @@ sudo certbot renew --dry-run
 在本地浏览器访问：
 
 ```
-https://blog.你的域名.com
+https://chatbrutuce.xyz
 ```
 
 **检查项**：
 - [ ] 地址栏显示锁图标
 - [ ] 首页正常渲染（文章列表、汇率速览）
-- [ ] `https://blog.你的域名.com/api/articles` 返回 JSON
+- [ ] `https://chatbrutuce.xyz/api/articles` 返回 JSON
 - [ ] HTTP 自动跳转到 HTTPS
 
 ---
