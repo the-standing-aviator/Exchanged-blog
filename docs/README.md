@@ -14,9 +14,11 @@
 | 5 | [interview-notes.md](interview-notes.md) | 开发中沉淀的知识点与面试话术 | 准备面试的人 |
 | 6 | [frontend-api-guide.md](frontend-api-guide.md) | 36 个接口怎么调、请求响应长什么样、有哪些坑 | 写前端的人 |
 | 7 | [deployment.md](deployment.md) | 怎么部署到服务器、Nginx 怎么配、出问题怎么排查 | 要上线的人 |
+| 8 | [monitoring.md](monitoring.md) | 怎么知道服务活着、用户在报错、服务器快撑不住 | 运维/排查问题的人 |
 
 > **只是想跑起来看看**：直接看根目录 [README.md](../README.md) 的「快速开始」。
 > **想部署到服务器**：直接看 [deployment.md](deployment.md)。
+> **部署后怎么盯**：看 [monitoring.md](monitoring.md)。
 
 ## 文档维护约定
 

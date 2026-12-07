@@ -15,7 +15,7 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 - **阶段 2（互动）**：点赞 / 评论 / 收藏 / 关注，12 个 commit、53 个端到端用例
 - **阶段 3（汇率）**：`8a11cd1` → `19151a6` → `aae2cce` → `4387752`，14 个用例含真实外部 API 拉取
 - **阶段 4（工程化）**：
-  - 测试：13 个 commit，**132 个测试**（65 单元 + 47 集成），service 覆盖率 64.1%
+  - 测试：**145 个测试**（75 单元 + 70 集成），service 覆盖率 54.3%
   - Docker：`f66c01e` 多阶段构建（~20MB）+ compose 编排
   - Swagger：`fab0541` 26 个接口的交互式文档
   - CI：`5a00ea1` 四任务并行流水线
@@ -32,6 +32,12 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
   - 本地 50 并发：文章列表 5,014 QPS / 汇率换算（缓存）19,672 QPS，0 错误
   - 缓存对照：有缓存 QPS +80%，P95 快 2.9 倍
   - README 新增性能章节，明确标注本地数据偏高、仅供相对比较
+- **阶段 8（完善与审查）**：
+  - like/follow 接入通知，四类通知全部触发；补 8 个通知单元测试
+  - 删除文章改为事务内级联清理（点赞/收藏/评论/标签），通知引用置空
+  - 评论列表补文章存在性校验；通知加 article_deleted 字段防死链
+  - 代码审查清理 3 个未使用错误定义，修复删除后计数残留
+  - 测试 132 → **145 个**
 
 **规模**：约 5,000 行生产代码 / 3,700 行测试代码 / **36 个 API** / 10 张表 / 70+ commit。
 
@@ -67,8 +73,8 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 
 ## 测试
 
-- **单元测试**：`services/*_test.go`，65 个用例，3 秒，用 mock + miniredis，无需外部依赖。
-- **集成测试**：`repositories/*_test.go`，47 个用例，130 秒，需真实 MySQL（独立库 `blogdb_test`）。
+- **单元测试**：`services/*_test.go`，75 个用例，约 4 秒，用 mock + miniredis，无需外部依赖。
+- **集成测试**：`repositories/*_test.go`，70 个用例，约 145 秒，需真实 MySQL（独立库 `blogdb_test`）。
 - **运行方式**：
   ```bash
   go test ./services/                    # 只跑单元测试（快）
@@ -124,6 +130,7 @@ Exchanged-blog：基于 Go + Gin + GORM(MySQL) + Redis + JWT 的「内容社区 
 | [docs/interview-notes.md](docs/interview-notes.md) | 开发中学到的知识点，面试可直接复用 |
 | [docs/frontend-api-guide.md](docs/frontend-api-guide.md) | 前端对接文档：36 个接口的请求/响应/错误处理 |
 | [docs/deployment.md](docs/deployment.md) | 部署指南：服务器初始化、Docker、Nginx、HTTPS、运维 |
+| [docs/monitoring.md](docs/monitoring.md) | 监控指南：四层监控、Prometheus 指标、告警规则、排查命令 |
 
 ## 重要约定
 

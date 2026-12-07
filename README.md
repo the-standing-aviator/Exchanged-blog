@@ -10,19 +10,20 @@
 
 ## 项目简介
 
-一个完整的博客社区后端，包含**用户认证、文章 CRUD、点赞、评论、收藏、关注**六大功能模块，以及一个**自动拉取真实汇率**的工具模块。
+一个完整的社区后端，包含**认证、文章、点赞、评论、收藏、关注、个人中心、通知**八大功能模块，以及一个**自动拉取真实汇率**的工具模块。
 
-项目从零开始按工程化流程推进：需求分析 → 架构设计 → 分层实现 → 端到端验证 → 单元/集成测试 → 容器化 → CI。设计文档与问题档案完整保留在 [`docs/`](docs/)。
+项目从零开始按工程化流程推进：需求分析 → 架构设计 → 分层实现 → 端到端验证 → 单元/集成测试 → 性能压测 → 容器化部署 → CI → 监控告警。设计文档与问题档案完整保留在 [`docs/`](docs/)。
 
 **核心数据**
 
 | 指标 | 数值 |
 |------|------|
-| 生产代码 | 4,444 行 / 50 个文件 |
-| 测试代码 | 3,671 行 / 132 个测试 |
+| 生产代码 | 6,599 行 / 65 个文件 |
+| 测试代码 | 4,182 行 / 145 个测试 |
 | API 接口 | 36 个 |
 | 数据库表 | 10 张 |
-| service 层覆盖率 | 64.1% |
+| service 层覆盖率 | 54.3% |
+| 代码审查问题档案 | 46 个 |
 
 ---
 
@@ -39,7 +40,9 @@
 | 精度计算 | shopspring/decimal | 汇率与金额的精确十进制运算 |
 | 文档 | swaggo | 从代码注解生成 OpenAPI 3 文档 |
 | 测试 | testify + miniredis | 断言、内存 Redis |
-| 部署 | Docker 多阶段构建 + docker-compose | 镜像 ~20MB |
+| 压测 | hey | QPS / 延迟分位 / 错误率 |
+| 监控 | Prometheus + node_exporter | 应用指标采集、10 条告警规则 |
+| 部署 | Docker 多阶段构建 + docker-compose | 运行镜像仅含二进制与配置 |
 | CI | GitHub Actions | 检查、测试、构建四任务并行 |
 
 ---
@@ -124,9 +127,10 @@ curl "http://localhost:3000/api/exchange-rates/convert?from=USD&to=CNY&amount=10
 - **Redis 缓存**：Cache-Aside 失效模式 + 穿透/雪崩防护 + 故障降级
 
 ### 评论
-- 两级楼中楼结构（`parent_id` 只能指向顶级评论）
-- **四道校验**：文章存在、父评论存在且未删除、父评论同文章、禁止三级嵌套
+- **楼层 + 楼内互评**：`parent_id` 决定所属楼层（服务端推导），`reply_to_id` 决定回复对象（客户端指定），使「楼里不能起楼」成为结构约束而非运行时校验
+- **四道校验**：文章存在、被回复评论存在且未删除、同一文章、禁止跨文章挂载
 - 软删除保留占位（维持对话完整，`total` 不含已删除）
+- 删除文章时级联清理评论（含软删除的）
 
 ### 收藏
 - 幂等收藏/取消
@@ -137,6 +141,17 @@ curl "http://localhost:3000/api/exchange-rates/convert?from=USD&to=CNY&amount=10
 - 关注/取关（**不能关注自己**，服务端兜底）
 - 关注列表 / 粉丝列表（公开，**自关联方向性**）
 - 用户主页（可选鉴权：未登录可看，登录后返回 `is_following`）
+
+### 个人中心
+- 完整资料（文章/关注/粉丝/点赞/收藏五项统计）
+- 修改用户名与简介（**改名后历史内容自动显示新名字**，因作者名是查询时关联出来的，非冗余存储）
+- 我的文章 / 我的点赞 / 我的评论 / 我的收藏 / 我的关注 / 我的粉丝
+
+### 通知
+- 四类通知：文章被评论、评论被回复、文章被点赞、被关注
+- **异步写入** + 失败只记日志，不影响评论/点赞/关注主流程
+- 轮询未读数（30 秒），列表自带未读计数
+- 文章删除后通知保留但标记 `article_deleted`，前端不渲染死链
 
 ### 汇率
 - **定时任务**每小时从 [frankfurter.dev](https://frankfurter.dev)（欧洲央行数据）拉取
@@ -188,7 +203,7 @@ router → controller → service → repository → model
 
 ## API 文档
 
-启动服务后访问 **http://localhost:3000/swagger/index.html**，可交互测试全部 26 个接口。
+启动服务后访问 **http://localhost:3000/swagger/index.html**，可交互测试全部 36 个接口。
 
 也可直接查看 [`api/swagger.yaml`](api/swagger.yaml)。
 
@@ -202,17 +217,27 @@ router → controller → service → repository → model
 | 评论 | `GET/POST /articles/{id}/comments`、`DELETE /comments/{id}` |
 | 收藏 | `POST/DELETE/GET /articles/{id}/favorite`、`GET /users/me/favorites` |
 | 关注 | `POST/DELETE /users/{id}/follow`、`GET /users/{id}/following`、`GET /users/{id}/followers`、`GET /users/{id}` |
+| 个人中心 | `GET/PUT /users/me`、`GET /users/me/{articles,likes,comments,following,followers}` |
+| 通知 | `GET /notifications`、`GET /notifications/unread-count`、`PUT /notifications/{id}/read`、`PUT /notifications/read-all` |
 | 汇率 | `GET /exchange-rates`、`GET /exchange-rates/convert`、`POST /exchange-rates` |
 
 ### 认证方式
 
-需要登录的接口在请求头携带：
+注册/登录接口返回的 token **本身已包含 `Bearer ` 前缀**，请求时原样放入请求头：
 
-```
-Authorization: Bearer <token>
+```bash
+curl -H "Authorization: $TOKEN" ...
 ```
 
-token 从注册或登录接口获取。
+> ⚠️ 不要再加一次 `Bearer`（写成 `Bearer $TOKEN` 会返回 401）。这是初学者最容易踩的坑，详见 [docs/frontend-api-guide.md](docs/frontend-api-guide.md)。
+
+### 其他端点
+
+| 路径 | 说明 |
+|------|------|
+| `/healthz` | 健康检查（数据库不可达返回 503，Redis 不可达标记 degraded） |
+| `/metrics` | Prometheus 指标（Nginx 层限制为内网访问） |
+| `/` | 前端页面（html/template + go:embed 托管） |
 
 ---
 
@@ -224,10 +249,12 @@ token 从注册或登录接口获取。
         /\
        /  \      E2E（手动 curl，67 个用例）
       /____\
-     /      \    集成测试（47 个，真实 MySQL，115 秒）
+     /      \    集成测试（70 个，真实 MySQL，约 145 秒）
     /________\
-   /          \  单元测试（65 个，mock + miniredis，3 秒）
+   /          \  单元测试（75 个，mock + miniredis，约 4 秒）
   /____________\
+
+   合计 145 个测试
 ```
 
 ### 运行测试
@@ -257,6 +284,9 @@ go tool cover -html=coverage.out
 | `TestFavoriteRepo_ListByUser_OrderedByFavoritedAt` | 按收藏时间而非发布时间排序 |
 | `TestConvert_PrecisionIsExact` | 7 种精度场景，结果精确到 2 位小数 |
 | `TestLogin_SameErrorForBothCases` | 防用户名枚举：两种失败返回同一错误 |
+| `TestArticleRepo_Delete_CleansUpRelations` | 删除文章级联清理四类关联数据 + 通知引用置空 |
+| `TestList_ArticleNotFound` | 评论列表对不存在文章返回 404（曾漏校验） |
+| `TestNotify_SkipsSelf` / `TestMarkRead_OthersNotification` | 通知不通知自己 / 越权标记被拒 |
 
 ---
 
@@ -307,30 +337,59 @@ go install github.com/rakyll/hey@latest
 | 文章列表 `Preload` 两次额外查询 | 一页 10 篇 = 3 次 SQL，可接受；如需极致可改 JOIN |
 | 通知轮询 30 秒一次 | 用户量大时会产生大量空请求，可换长轮询或 SSE |
 
+---
+
+## 监控
+
+详见 [docs/monitoring.md](docs/monitoring.md)。分四层：
+
+| 层 | 实现 |
+|----|------|
+| **存活** | `/healthz` 分级判断（数据库不可达 503，Redis 不可达仅标记 degraded）+ UptimeRobot 外部探测 |
+| **日志** | 应用日志与访问日志落盘并按 10MB 轮转；访问日志包含时间、状态码、耗时、IP、路径五个字段 |
+| **指标** | Prometheus 采集三类指标：请求总数（Counter）、耗时直方图（Histogram，可算 P95/P99）、当前并发数（Gauge） |
+| **告警** | 10 条规则：应用不可达、5xx 错误率 > 1%、P95 > 500ms、磁盘 > 80%、可用内存 < 150MB 等 |
+
+**一个关键设计**：指标标签用路径模板（`/articles/:id`）而非真实 ID，否则每个文章 ID 会产生独立时间序列，几千篇文章就能把 Prometheus 内存打爆。
+
+启动监控栈：
+
+```bash
+docker compose -f docker-compose.prod.yml -f docker-compose.monitoring.yml up -d
+```
+
+> 2G 内存机器上监控栈约占用 220MB（Prometheus + node_exporter）。内存紧张时可不启，靠存活监控与日志排查。
+
+---
+
 ## 项目结构
 
 ```
 .
-├── main.go                  # 入口 + Swagger 全局注解
-├── config/                  # 配置加载、DB/Redis 初始化
-├── router/                  # 依赖装配 + 路由注册（唯一装配点）
-├── controllers/             # HTTP 层：绑定、调用 service、错误映射
-│   └── error_handler.go     # 业务错误 → HTTP 状态码集中映射
-├── services/                # 业务规则层
-│   └── *_test.go            # 65 个单元测试 + mocks_test.go
-├── repositories/            # 数据访问层
-│   ├── errors.go            # 领域错误（ErrNotFound / ErrDuplicateKey）
-│   └── *_test.go            # 47 个集成测试 + setup_test.go
-├── models/                  # GORM 模型
-├── dto/                     # API 请求/响应形状 + 错误码
-├── middleware/              # AuthMiddleware / OptionalAuthMiddleware
-├── fetcher/                 # 汇率定时拉取任务
-├── utils/                   # JWT、bcrypt
-├── api/                     # Swagger 生成物（自动生成，勿手改）
-├── docs/                    # 设计文档（人工编写）
-├── Dockerfile               # 多阶段构建
-├── docker-compose.yml       # app + MySQL + Redis 编排
-└── .github/workflows/ci.yml # CI 流水线
+├── main.go                        # 入口：release 模式、优雅关闭、日志初始化
+├── config/                        # 配置加载、DB/Redis 初始化、日志轮转
+├── router/                        # 依赖装配 + 路由注册（唯一装配点）
+├── controllers/                   # HTTP 层：绑定、调用 service、错误映射
+│   └── error_handler.go           # 业务错误 → HTTP 状态码集中映射
+├── services/                      # 业务规则层
+│   └── *_test.go                  # 75 个单元测试 + mocks_test.go
+├── repositories/                  # 数据访问层
+│   ├── errors.go                  # 领域错误（ErrNotFound / ErrDuplicateKey）
+│   └── *_test.go                  # 70 个集成测试 + setup_test.go
+├── models/                        # GORM 模型
+├── dto/                           # API 请求/响应形状 + 错误码
+├── middleware/                    # 鉴权(强制/可选)、限流、请求体限制、Prometheus 指标
+├── fetcher/                       # 汇率定时拉取任务
+├── web/                           # 前端模板 + 静态资源（go:embed）
+├── utils/                         # JWT、bcrypt
+├── api/                           # Swagger 生成物（自动生成，勿手改）
+├── docs/                          # 设计文档（人工编写）
+├── deploy/                        # nginx 配置、部署/初始化/压测脚本、Prometheus 规则
+├── Dockerfile                     # 多阶段构建
+├── docker-compose.yml             # 本地开发编排
+├── docker-compose.prod.yml        # 生产编排（内存限制 + MySQL/Redis 调优）
+├── docker-compose.monitoring.yml  # 监控栈（Prometheus + node_exporter）
+└── .github/workflows/ci.yml       # CI 流水线
 ```
 
 ---
@@ -343,9 +402,11 @@ go install github.com/rakyll/hey@latest
 | [docs/requirements.md](docs/requirements.md) | 需求分析、功能清单、技术选型、验收标准 |
 | [docs/architecture.md](docs/architecture.md) | 分层架构、数据库设计、API 设计、错误码、测试架构 |
 | [docs/development-journal.md](docs/development-journal.md) | 开发进度、决策记录、会话记录 |
-| [docs/troubleshooting.md](docs/troubleshooting.md) | **44 个问题档案**（现象 → 根因 → 解决 → 教训） |
-| [docs/interview-notes.md](docs/interview-notes.md) | **48 个知识点**（概念 → 项目实践 → 面试话术） |
+| [docs/troubleshooting.md](docs/troubleshooting.md) | **46 个问题档案**（现象 → 根因 → 解决 → 教训） |
+| [docs/interview-notes.md](docs/interview-notes.md) | **49 个知识点**（概念 → 项目实践 → 面试话术） |
+| [docs/frontend-api-guide.md](docs/frontend-api-guide.md) | 前端对接：36 个接口的请求/响应/错误处理 |
 | [docs/deployment.md](docs/deployment.md) | 部署指南：服务器初始化、Docker、Nginx、HTTPS、运维 |
+| [docs/monitoring.md](docs/monitoring.md) | 监控指南：存活监控、日志、Prometheus 指标、告警、排查命令 |
 
 ### 值得一看的问题档案
 
@@ -359,20 +420,27 @@ go install github.com/rakyll/hey@latest
 | #31 | `float64` 存汇率导致精度丢失 |
 | #32 | 外部依赖必须放在写入侧，否则第三方挂了我们就挂了 |
 | #35 | mock 不忠实于真实实现，测试就成了自欺欺人 |
+| #39 | GORM 关联推断错误：外键指向了错误的表 |
+| #42 | 数据库密码泄露到 git 历史的完整处理流程 |
+| #43 | Gin 默认信任所有代理，`X-Forwarded-For` 可伪造绕过限流 |
+| #45 | 删除文章级联清理：三个外键坑 |
 
 ---
 
 ## 开发历程
 
-项目按四个阶段推进，每个功能点独立提交（Conventional Commits）：
+项目分八个阶段推进，每个功能点独立提交（Conventional Commits）：
 
 | 阶段 | 内容 | 关键产出 |
 |------|------|---------|
 | 0 | 地基修复 | 敏感配置外置、JWT 修复、AutoMigrate 前移 |
 | 1 | 认证 + 文章 | 分层架构落地、统一响应、错误码体系 |
-| 2 | 互动 | 点赞（Redis）、评论（树形）、收藏、关注（自关联） |
+| 2 | 互动 | 点赞（Redis）、评论、收藏、关注（自关联） |
 | 3 | 汇率 | decimal 精度、定时拉取、DECIMAL 存储 |
-| 4 | 工程化 | 132 个测试、Docker、Swagger、CI |
+| 4 | 工程化 | 测试体系、Docker、Swagger、CI、README |
+| 5 | 功能扩展 | 个人中心、通知系统、楼内互评 |
+| 6 | 生产化 + 部署 | release 模式、限流、健康检查、日志落盘、Nginx、部署脚本 |
+| 7 | 性能与监控 | 压测基线、Prometheus 指标与告警规则 |
 
 ---
 

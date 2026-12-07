@@ -767,18 +767,19 @@ GET /api/exchange-rates/convert?from=USD&to=CNY&amount=100
 - **路由拆两个 Group**：Gin 中间件按注册顺序生效，`api.Use()` 只影响之后注册的路由。用结构（两个 Group）表达意图，比依赖顺序可靠。
 - **GORM 字段显式声明类型**：未指定 `type` 的 string 在 MySQL 下映射 `longtext`，无法建索引（Error 1170）。
 
-## 9. 实现与设计的对应关系（阶段 1）
+## 9. 实现与设计的对应关系
 
 | 层 | 文件 | 职责 |
 |----|------|------|
-| model | `models/user.go`、`article.go`、`tag.go`、`like.go`、`comment.go`、`favorite.go`、`follow.go`、`exchange_rate.go` | 只有 gorm 标签，显式声明类型 |
-| dto | `dto/response.go`、`code.go`、`auth.go`、`article.go`、`like.go`、`comment.go`、`favorite.go`、`follow.go`、`exchange_rate.go` | API 形状 + binding 校验 + 错误码常量 |
-| repository | `repositories/user_repo.go`、`article_repo.go`、`tag_repo.go`、`like_repo.go`、`comment_repo.go`、`favorite_repo.go`、`follow_repo.go`、`exchange_rate_repo.go`、`errors.go` | 接口 + GORM 实现，翻译 ORM 错误 |
-| service | `services/auth_service.go`、`article_service.go`、`like_service.go`、`comment_service.go`、`favorite_service.go`、`follow_service.go`、`exchange_rate_service.go` | 业务规则：事务、归属校验、分页归一化、缓存策略、精确计算、model→DTO |
-| controller | `controllers/auth_controller.go`、`article_controller.go`、`like_controller.go`、`comment_controller.go`、`favorite_controller.go`、`follow_controller.go`、`exchange_rate_controller.go`、`error_handler.go` | 参数绑定、调用 service、错误映射 |
-| middleware | `middleware/auth_middlewares.go` | `AuthMiddleware`（强制）+ `OptionalAuthMiddleware`（可选） |
-| fetcher | `fetcher/exchange_rate_fetcher.go` | 定时拉取外部数据，失败不影响主服务 |
-| router | `router/router.go` | **唯一依赖装配点**：repo → service → controller |
+| model | `user`、`article`、`tag`、`like`、`comment`、`favorite`、`follow`、`notification`、`exchange_rate` | 只有 gorm 标签，显式声明类型 |
+| dto | `response`、`code`、`auth`、`article`、`like`、`comment`、`favorite`、`follow`、`notification`、`profile`、`exchange_rate` | API 形状 + binding 校验 + 错误码常量 |
+| repository | `user`、`article`、`tag`、`like`、`comment`、`favorite`、`follow`、`notification`、`exchange_rate`、`errors` | 接口 + GORM 实现，翻译 ORM 错误 |
+| service | `auth`、`article`、`like`、`comment`、`favorite`、`follow`、`profile`、`notification`、`exchange_rate` | 业务规则：事务、归属校验、分页归一化、缓存策略、精确计算、model→DTO |
+| controller | `auth`、`article`、`like`、`comment`、`favorite`、`follow`、`profile`、`notification`、`exchange_rate`、`page`、`health`、`error_handler` | 参数绑定、调用 service、错误映射 |
+| middleware | `auth_middlewares`（强制/可选鉴权）、`rate_limit`（Redis 限流）、`body_limit`（请求体上限）、`metrics`（Prometheus） | 横切关注点 |
+| fetcher | `exchange_rate_fetcher` | 定时拉取外部数据，失败不影响主服务 |
+| web | `templates/index.html`、`static/app.{css,js}`、`embed.go` | 前端页面与资源，`go:embed` 打包 |
+| router | `router.go` | **唯一依赖装配点**：repo → service → controller |
 
 **依赖流向**：`router → controller → service → repository → model`，单向向下，无反向依赖。
 
@@ -788,9 +789,12 @@ GET /api/exchange-rates/convert?from=USD&to=CNY&amount=100
 
 | Group | 中间件 | 路由 |
 |-------|--------|------|
-| `/api` | 无 | `POST /auth/register`、`POST /auth/login`、`GET /articles`、`GET /articles/:id`、`GET /articles/:id/comments`、`GET /users/:id/following`、`GET /users/:id/followers`、`GET /exchange-rates`、`GET /exchange-rates/convert` |
-| `/api` + AuthMiddleware | JWT 校验 | `GET /auth/me`、`POST /articles`、`PUT /articles/:id`、`DELETE /articles/:id`、`POST/DELETE/GET /articles/:id/like`、`POST /articles/:id/comments`、`DELETE /comments/:id`、`POST/DELETE/GET /articles/:id/favorite`、`GET /users/me/favorites`、`POST/DELETE /users/:id/follow`、`POST /exchange-rates` |
-| `/api` + OptionalAuthMiddleware | 可选 JWT | `GET /users/:id`（主页） |
+| `/` | 无 | `/healthz`、`/metrics`、`/swagger/*`、`/static/*`、前端首页 |
+| `/api` | 请求体限制 | 注册/登录、文章读、评论读、关注列表、用户主页、汇率读写 |
+| `/api` + AuthMiddleware | JWT 校验 | 文章写、点赞、评论写、收藏、关注/取关、个人中心、通知、汇率录入 |
+| `/api` + OptionalAuthMiddleware | 可选 JWT | `GET /users/:id`（主页，未登录也能看） |
+| `/api/auth` + RateLimit(10/分) | 认证接口严格限流 | 注册、登录 |
+| 写操作 + RateLimit(60/分) | 防脚本刷内容 | 创建/更新/删除文章 |
 
 验证方法：启动日志里公开路由显示 `(3 handlers)`，带中间件的显示 `(4 handlers)`——多出的那个就是中间件。
 
@@ -1089,3 +1093,28 @@ db.Model(&User{}).Where("id = ?", id).Select("username", "bio").Updates(...)
 ```
 
 用 `Select` 显式限定，而不是 `Save` 整个对象——`Save` 会写回所有字段包括 `password`，若调用方传的对象不含密码，密码会被覆盖成空值导致用户无法登录。
+
+## 13. 可观测性（监控）
+
+详细操作见 [monitoring.md](monitoring.md)。架构要点：
+
+| 层 | 实现 | 数据来源 |
+|----|------|---------|
+| 存活 | `/healthz` 分级检查 | 数据库 Ping → 503；Redis Ping → 仅标记 degraded |
+| 日志 | 标准库 log + 自定义轮转 | `logs/app.log`，10MB×5，含访问日志与错误日志 |
+| 指标 | Prometheus client | `/metrics` 暴露 Counter / Histogram / Gauge 三类 |
+| 告警 | Prometheus rule_files | 10 条规则，分可用性/错误率/延迟/资源四类 |
+
+**指标设计要点**：
+
+| 指标 | 类型 | 标签 | 用途 |
+|------|------|------|------|
+| `http_requests_total` | Counter | method, path, status | QPS、错误率 |
+| `http_request_duration_seconds` | Histogram | method, path | P50/P95/P99 |
+| `http_requests_in_flight` | Gauge | — | 请求堆积判断 |
+
+**标签基数控制**：`path` 用 `ctx.FullPath()`（`/articles/:id`）而非 `URL.Path`（`/articles/123`）——后者会让每个文章 ID 产生独立时间序列，几千篇文章就把 Prometheus 内存打爆。这是 Prometheus 使用中最常见的错误。
+
+**采集排除**：`/metrics` 与 `/healthz` 不计入业务指标，避免监控抓取和健康探测污染 QPS。
+
+**内存约束**：2G 服务器上监控栈约 220MB（Prometheus 200M + node_exporter 20M），保留 7 天数据。不装 Grafana 是因为它额外 250MB+，会挤占本已紧张的余量——用 Prometheus 自带 UI 或 Grafana Cloud 免费版替代。
