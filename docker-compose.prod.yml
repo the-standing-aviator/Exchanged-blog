@@ -82,6 +82,10 @@ services:
 
   # ---------- 应用 ----------
   app:
+    # 显式声明镜像名：默认镜像名是「目录名-服务名」，clone 到别的目录名
+    # 就会变（如 ~/blog 下是 blog-app），部署脚本的回滚逻辑会找不到镜像。
+    # 固定成这个名字，脚本才能可靠地备份与回滚。
+    image: exchanged-blog-app:latest
     build:
       context: .
       dockerfile: Dockerfile
